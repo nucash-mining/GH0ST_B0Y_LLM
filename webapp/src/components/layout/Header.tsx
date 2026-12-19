@@ -4,11 +4,28 @@ import Link from 'next/link';
 import { useSession, signOut } from '@/lib/client-session';
 import { ConnectButton } from '@rainbow-me/rainbowkit';
 import { useEffect, useState } from 'react';
+import { usePathname } from 'next/navigation';
+import { Menu, X } from 'lucide-react';
 import { formatTokens } from '@/lib/utils';
 
 export function Header() {
   const { data: session } = useSession();
   const [balance, setBalance] = useState<number | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const pathname = usePathname();
+  useEffect(() => setMenuOpen(false), [pathname]);
+
+  const links: { href: string; label: string; auth?: boolean }[] = [
+    { href: '/chat', label: 'Chat' },
+    { href: '/pricing', label: 'Pricing' },
+    { href: '/stats', label: 'Stats' },
+    { href: '/explorer', label: 'Explorer' },
+    { href: '/node-program', label: 'Nodes' },
+    { href: '/contribute', label: 'Contribute' },
+    { href: '/dashboard', label: 'Dashboard', auth: true },
+    { href: '/vault', label: 'Vault', auth: true },
+    { href: '/account', label: 'Account', auth: true },
+  ];
 
   useEffect(() => {
     if (!session) return;
@@ -44,6 +61,10 @@ export function Header() {
         </nav>
 
         <div className="flex items-center gap-3">
+          <button type="button" onClick={() => setMenuOpen(o => !o)} aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+            aria-expanded={menuOpen} className="lg:hidden text-ghost-muted hover:text-ghost-cyan p-1">
+            {menuOpen ? <X size={20} /> : <Menu size={20} />}
+          </button>
           {session && balance !== null && (
             <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 bg-ghost-card border border-ghost-cyan/20 rounded-lg">
               <span className="w-1.5 h-1.5 rounded-full bg-ghost-cyan animate-pulse" />
@@ -62,6 +83,16 @@ export function Header() {
           )}
         </div>
       </div>
+      {menuOpen && (
+        <nav className="lg:hidden border-t border-ghost-border bg-ghost-black/95 px-4 py-3 grid grid-cols-2 gap-1 font-mono text-sm">
+          {links.filter(l => !l.auth || session).map(l => (
+            <Link key={l.href} href={l.href}
+              className={`px-3 py-2 rounded-lg ${pathname?.startsWith(l.href) ? 'text-ghost-cyan bg-ghost-cyan/10' : 'text-ghost-text hover:bg-ghost-card'}`}>
+              {l.label}
+            </Link>
+          ))}
+        </nav>
+      )}
     </header>
   );
 }
