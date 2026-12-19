@@ -13,6 +13,16 @@ export type BlockSummary = {
   nonce: number;
   stake_value: number | null;
   algorithms: string[];
+  tx_count?: number | null;
+  merge_mined?: { algo: string; mode: MergeMode; parent_block_hash: string } | null;
+};
+
+export type MergeMode = 'native' | 'wattx-chain' | 'attested';
+
+export const MERGE_MODE_LABEL: Record<MergeMode, string> = {
+  native: 'PoW verified on this chain',
+  'wattx-chain': 'parent WATTx block confirmed',
+  attested: 'share attested by pool',
 };
 
 export type ChainOverview = {
@@ -38,6 +48,9 @@ export type ChainStats = {
   avg_block_interval_s: number | null;
   last_block_at: string;
   blocks_per_day: { date: string; blocks: number }[];
+  merge_mined_blocks?: number;
+  merge_mined_by_mode?: Partial<Record<MergeMode, number>>;
+  auxpow?: { mode: 'on' | 'enforce'; algo: string; target: string; difficulty: number; mempool: number } | null;
 };
 
 export type BlockPage = { chain: ChainId; height: number; blocks: BlockSummary[]; next_before: number | null };
@@ -51,6 +64,7 @@ export type BlockDetail = BlockSummary & {
   encrypted: boolean | null;
   payload: unknown;
   x25x_proof: unknown;
+  auxpow?: Record<string, unknown> | null;
   verification: { valid: boolean; message: string } | null;
 };
 

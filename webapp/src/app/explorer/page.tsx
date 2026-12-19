@@ -46,7 +46,7 @@ export default function ExplorerHome() {
               <div className="flex items-center justify-between">
                 <div>
                   <div className="font-mono font-bold" style={{ color: meta.color }}>{meta.name}</div>
-                  <div className="font-mono text-[11px] text-ghost-muted">{meta.symbol}</div>
+                  <div className="font-mono text-[11px] text-ghost-muted">{meta.symbol} · ⛓ WATTx {meta.wattxAlgo}</div>
                 </div>
                 <span className={`w-2 h-2 rounded-full ${c ? 'animate-pulse' : ''}`}
                   style={{ backgroundColor: c ? meta.color : '#4a4a6a' }} />

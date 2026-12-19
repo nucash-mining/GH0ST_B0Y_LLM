@@ -2,8 +2,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
-  explorer, fmtBytes, fmtInterval, shortHash, timeAgo,
-  type BlockSummary, type ChainStats,
+  explorer, fmtBytes, fmtInterval, shortHash, timeAgo, MERGE_MODE_LABEL,
+  type BlockSummary, type ChainStats, type MergeMode,
 } from '@/lib/explorer';
 import { CHAINS, CHAIN_BY_ID, type ChainId } from '@/lib/chains';
 import { COMPONENT_BY_ID, fmtQty, fmtUsd, type MarketSnapshot } from '@/lib/hardware-pricing';
@@ -74,6 +74,11 @@ export function ChainView({ chain }: { chain: ChainId }) {
         <h1 className="text-3xl font-mono font-bold text-ghost-text">{stats?.identity.purpose ?? meta.tagline}</h1>
         {stats && (
           <div className="flex flex-wrap gap-2 pt-1">
+            <span className="font-mono text-[11px] px-2 py-0.5 rounded border border-ghost-cyan/50 text-ghost-cyan"
+              title="This chain's blocks are secured by WATTx proof of work">
+              ⛓ merge-mined with WATTx · {meta.wattxAlgo}
+              {stats.auxpow?.mode === 'enforce' && ' · enforced'}
+            </span>
             {stats.proof_type && (
               <span className="font-mono text-[11px] px-2 py-0.5 rounded border border-ghost-border text-ghost-text">
                 {stats.proof_type.replace(/_/g, ' ')}
@@ -149,6 +154,34 @@ export function ChainView({ chain }: { chain: ChainId }) {
         </div>
       </section>
 
+      <section className="bg-ghost-card border border-ghost-border rounded-xl p-5">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
+          <h2 className="font-mono text-xs tracking-widest uppercase text-ghost-muted">Merged mining with WATTx</h2>
+          <span className="font-mono text-[11px] text-ghost-muted">
+            {stats?.auxpow
+              ? <>WATTx {meta.wattxAlgo} work secures this chain{stats.auxpow.mode === 'enforce' ? ' (the only way blocks are made)' : ''}</>
+              : 'not enabled on this node'}
+          </span>
+        </div>
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+          <Stat label="Parent algo" value={meta.wattxAlgo} color={meta.color} />
+          <Stat label="Merge-mined" value={stats?.merge_mined_blocks?.toLocaleString() ?? '—'} sub="blocks" />
+          <Stat label="Difficulty" value={stats?.auxpow ? stats.auxpow.difficulty.toLocaleString(undefined, { maximumFractionDigits: 2 }) : '—'} sub="vs. easiest target" />
+          <Stat label="Queued" value={stats?.auxpow ? stats.auxpow.mempool.toLocaleString() : '—'} sub="records awaiting a block" />
+          <div className="bg-ghost-card border border-ghost-border rounded-xl p-4 min-w-0">
+            <div className="text-ghost-muted font-mono text-[11px] uppercase tracking-widest">Proof type</div>
+            <ul className="mt-1 space-y-0.5 font-mono text-[11px]">
+              {(['native', 'wattx-chain', 'attested'] as MergeMode[]).map(m => (
+                <li key={m} className="flex justify-between gap-2" title={MERGE_MODE_LABEL[m]}>
+                  <span className="text-ghost-muted truncate">{m}</span>
+                  <span className="text-ghost-text">{stats?.merge_mined_by_mode?.[m] ?? 0}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      </section>
+
       <section className="grid md:grid-cols-3 gap-4">
         <Panel title="Actions">
           <ShareList color={meta.color} items={(stats?.actions ?? []).map(a => ({ label: a.action, value: a.blocks }))} />
@@ -190,7 +223,14 @@ export function ChainView({ chain }: { chain: ChainId }) {
                   <td className="px-3 py-2 text-ghost-text">
                     <Link href={`/explorer/${chain}/block?id=${b.hash}`} className="hover:underline">{shortHash(b.hash, 8)}</Link>
                   </td>
-                  <td className="px-3 py-2 text-ghost-text">{b.action}</td>
+                  <td className="px-3 py-2 text-ghost-text">
+                    {b.merge_mined ? (
+                      <span title={`WATTx parent ${b.merge_mined.parent_block_hash} · ${MERGE_MODE_LABEL[b.merge_mined.mode]}`}>
+                        <span className="text-ghost-cyan">⛓ WATTx</span>{' '}
+                        <span className="text-ghost-muted">{b.tx_count ?? 0} tx · {b.merge_mined.mode}</span>
+                      </span>
+                    ) : b.action}
+                  </td>
                   <td className="px-3 py-2 text-ghost-muted hidden md:table-cell">{shortHash(b.node_id, 6)}</td>
                   <td className="px-3 py-2 text-ghost-muted hidden sm:table-cell">{fmtBytes(b.size_bytes)}</td>
                   <td className="px-5 py-2 text-ghost-muted text-right whitespace-nowrap">{timeAgo(b.timestamp)}</td>

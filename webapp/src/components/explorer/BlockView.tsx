@@ -3,7 +3,7 @@ import { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { CheckCircle, XCircle } from 'lucide-react';
-import { explorer, fmtBytes, timeAgo, type BlockDetail } from '@/lib/explorer';
+import { explorer, fmtBytes, timeAgo, MERGE_MODE_LABEL, type BlockDetail } from '@/lib/explorer';
 import { CHAIN_BY_ID, type ChainId } from '@/lib/chains';
 
 export function BlockView({ chain }: { chain: ChainId }) {
@@ -59,6 +59,14 @@ function BlockInner({ chain }: { chain: ChainId }) {
     ['Data hash', <Mono key="dh">{block.data_hash ?? '—'}</Mono>],
     ['Proof chain', block.algorithms.length ? block.algorithms.join(' → ') : 'SHA-256'],
   ];
+  if (block.merge_mined) {
+    rows.splice(1, 0,
+      ['Merge-mined by', <span key="mm"><span className="text-ghost-cyan">WATTx {block.merge_mined.algo}</span>
+        <span className="text-ghost-muted"> · {MERGE_MODE_LABEL[block.merge_mined.mode]}</span></span>],
+      ['WATTx parent block', <Mono key="pb">{block.merge_mined.parent_block_hash}</Mono>],
+    );
+    if (block.tx_count != null) rows.splice(3, 0, ['Records', block.tx_count.toLocaleString()]);
+  }
 
   return (
     <div className="max-w-5xl mx-auto px-4 py-10 space-y-6">
@@ -100,6 +108,11 @@ function BlockInner({ chain }: { chain: ChainId }) {
 
       <JsonPanel title="Payload" note="Keys that may hold user data are redacted." value={block.payload} />
       {block.x25x_proof != null && <JsonPanel title="X25X proof" value={block.x25x_proof} />}
+      {block.auxpow && (
+        <JsonPanel title="WATTx merged-mining proof"
+          note="WATTx header + coinbase carrying GNSS‖root, coinbase branch, and this chain's branch in the 7-chain tree"
+          value={block.auxpow} />
+      )}
     </div>
   );
 }
