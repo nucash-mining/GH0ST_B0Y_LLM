@@ -5,6 +5,7 @@ import { explorer, timeAgo } from '@/lib/explorer';
 import { COMPONENT_BY_ID, fmtQty, fmtUsd, type MarketSnapshot } from '@/lib/hardware-pricing';
 import { chainForComponent, CHAIN_BY_ID } from '@/lib/chains';
 import { Stat, CapacityBar, CoverageBadge } from '@/components/explorer/Viz';
+import { ModelAvailability } from '@/components/explorer/ModelAvailability';
 
 const REFRESH_MS = 30_000;
 
@@ -93,6 +94,8 @@ export default function StatsPage() {
           })}
         </ol>
       </section>
+
+      <ModelAvailability />
 
       {/* Per-component capacity */}
       <section className="space-y-4">

@@ -185,16 +185,60 @@ def get_loaded_models():
         return []
 
 
-def pick_default_model(vram_gb):
-    if not vram_gb:
-        return "llama3.2:3b"
-    if vram_gb >= 48:
-        return "llama3.1:70b"
-    if vram_gb >= 24:
-        return "mistral"
-    if vram_gb >= 8:
-        return "llama3.2"
-    return "llama3.2:3b"
+def pick_default_model(vram_gb, ram_gb=None):
+    """First-start model, matching the oracle's model ladder (src/lib/model-ladder.ts).
+    After the first heartbeat the oracle sends recommendedModels for the operator's
+    allocation and the agent pulls those instead."""
+    if vram_gb:
+        if vram_gb >= 49:
+            return "llama3.1:70b"
+        if vram_gb >= 25:
+            return "qwen2.5:32b"
+        if vram_gb >= 13:
+            return "qwen2.5:14b"
+        if vram_gb >= 7:
+            return "qwen2.5:7b"
+        if vram_gb >= 4:
+            return "phi3.5"
+        if vram_gb >= 3:
+            return "llama3.2:3b"
+    # CPU-only: small models stay smooth
+    ram = ram_gb or 0
+    if ram >= 14:
+        return "phi3.5"
+    if ram >= 6:
+        return "qwen2.5:1.5b"
+    if ram >= 3:
+        return "llama3.2:1b"
+    return "qwen2.5:0.5b"
+
+
+_pulling = set()
+_pull_lock = threading.Lock()
+
+
+def ensure_models(models):
+    """Pull recommended models we don't have yet, one at a time, in the background."""
+    have = set(get_loaded_models())
+    missing = [m for m in models if m not in have and f"{m}:latest" not in have]
+    with _pull_lock:
+        missing = [m for m in missing if m not in _pulling]
+        if not missing:
+            return
+        _pulling.update(missing)
+
+    def worker():
+        for m in missing:
+            state.log(f"Pulling {m} (fits your allocation)...", "yellow")
+            try:
+                subprocess.run(["ollama", "pull", m], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                state.log(f"Ready: {m}", "green")
+            finally:
+                with _pull_lock:
+                    _pulling.discard(m)
+        state.update(models=get_loaded_models())
+
+    threading.Thread(target=worker, daemon=True).start()
 
 
 def pull_model(model):
@@ -368,6 +412,8 @@ def heartbeat_loop(token, gpu_model, cpu_model, vram_gb, ram_gb):
         }, token=token)
         if data and data.get("ok"):
             alloc = data.get("allocation") or {}
+            if data.get("recommendedModels"):
+                ensure_models(data["recommendedModels"])
             if alloc != state.allocation:
                 shared = ", ".join(f"{k}={v}" for k, v in alloc.items() if v)
                 state.log(f"Allocation: {shared or 'nothing shared'}", "cyan")
@@ -487,7 +533,7 @@ def main():
     # Pull default model if none loaded
     models = get_loaded_models()
     if not models:
-        model = pick_default_model(vram_gb)
+        model = pick_default_model(vram_gb, ram_gb)
         state.log(f"Pulling {model}...", "yellow")
         pull_model(model)
         models = get_loaded_models()

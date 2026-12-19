@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { listModels } from '@/lib/ollama';
 import { nodeAllocation } from '@/lib/market';
+import { modelsForAllocation } from '@/lib/model-ladder';
 
 export async function POST(req: NextRequest) {
   const auth = req.headers.get('authorization')?.replace('Bearer ', '').trim();
@@ -69,6 +70,8 @@ export async function POST(req: NextRequest) {
     peers,
     // What the operator chose to share; the agent enforces vram/cpu limits.
     allocation:  nodeAllocation({ ...node, vramGb: vramGb ?? node.vramGb, ramGb: ramGb ?? node.ramGb }),
+    // Models that run smoothly on that allocation; the agent pulls any it's missing.
+    recommendedModels: modelsForAllocation(nodeAllocation({ ...node, vramGb: vramGb ?? node.vramGb, ramGb: ramGb ?? node.ramGb })),
     hoursPerDay: node.hoursPerDay,
   });
 }

@@ -3,6 +3,9 @@ import { NextRequest } from 'next/server';
 import { streamChat } from '@/lib/ollama';
 import { prisma } from '@/lib/prisma';
 import { resolveOllamaUrl } from '@/lib/node-router';
+import { resolveModelName } from '@/lib/model-availability';
+import { allocationCanRun, fitsFor } from '@/lib/model-ladder';
+import { nodeAllocation } from '@/lib/market';
 import { estimateTokens, priceUsage } from '@/lib/billing';
 import { chargeUsage, spendableCredits } from '@/lib/charge';
 
@@ -34,7 +37,8 @@ export async function POST(req: NextRequest) {
   const rawMessages: Msg[] = Array.isArray(body?.messages) ? body.messages : [];
   if (!rawMessages.length) return Response.json({ error: 'No messages provided' }, { status: 400 });
 
-  const model: string = body.model || process.env.OLLAMA_DEFAULT_MODEL || 'llama3.2';
+  // "auto" (or nothing) = the best model the online hardware can run smoothly right now
+  let model: string = await resolveModelName(body.model);
   // Account-level private mode overrides the per-request flag.
   const account = await prisma.user.findUnique({ where: { id: userId }, select: { privateMode: true } });
   const isPrivate = !!body.private || !!account?.privateMode;
@@ -70,6 +74,14 @@ export async function POST(req: NextRequest) {
       return Response.json({ error: 'Own-node mode: this account has no registered node' }, { status: 409 });
     }
     const live = own.lastHeartbeat && own.lastHeartbeat.getTime() > Date.now() - HEARTBEAT_TIMEOUT_MS;
+    // auto on your own node = the best model it has loaded that fits what it shares
+    if (!body.model || body.model === 'auto') {
+      const alloc = nodeAllocation(own);
+      const loaded = fitsFor({ vramGb: alloc.vram, ramGb: alloc.ram, threads: alloc.cpu })
+        .map(f => f.model.id).find(id => own.modelsLoaded.some(m => m === id || m.startsWith(`${id}-`)));
+      if (loaded) model = loaded;
+      else if (own.modelsLoaded[0] && allocationCanRun(alloc, own.modelsLoaded[0])) model = own.modelsLoaded[0];
+    }
     if (live && own.ollamaUrl) {
       ollamaUrl = own.ollamaUrl;
       nodeId = own.id;
@@ -83,7 +95,10 @@ export async function POST(req: NextRequest) {
   } else {
     const r = await resolveOllamaUrl(model);
     nodeId = r.nodeId;
-    if (nodeId !== null || process.env.OLLAMA_URL) ollamaUrl = r.url;
+    if (nodeId !== null || process.env.OLLAMA_URL) {
+      ollamaUrl = r.url;
+      model = r.model; // may be a smaller fallback; that's what runs and what's billed
+    }
   }
 
   if (!ollamaUrl) {
@@ -117,6 +132,7 @@ export async function POST(req: NextRequest) {
 
         controller.enqueue(encoder.encode(`data: ${JSON.stringify({
           done: true,
+          model,
           tokensUsed: charge.inputTokens + charge.outputTokens,
           usage: {
             inputTokens: charge.inputTokens,

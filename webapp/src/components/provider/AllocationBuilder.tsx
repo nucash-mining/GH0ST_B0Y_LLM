@@ -8,6 +8,7 @@ import {
 } from '@/lib/hardware-pricing';
 import { chainForComponent } from '@/lib/chains';
 import { CoverageBadge } from '@/components/explorer/Viz';
+import { fitsFor } from '@/lib/model-ladder';
 
 export type Specs = { vramGb: string; cpuThreads: string; ramGb: string; storageGb: string; uploadMbps: string };
 
@@ -125,6 +126,23 @@ export function AllocationBuilder({
                 </div>
               );
             })}
+          </div>
+
+          <div className="mt-6 pt-4 border-t border-ghost-border">
+            <div className="font-mono text-[11px] text-ghost-muted mb-2">Models this share can serve smoothly</div>
+            <div className="flex flex-wrap gap-1.5">
+              {(() => {
+                const fits = fitsFor({ vramGb: allocation.vram, ramGb: allocation.ram, threads: allocation.cpu });
+                if (!fits.length) return <span className="font-mono text-[11px] text-ghost-red">none yet: share some VRAM, or RAM + CPU threads</span>;
+                return fits.map((f, i) => (
+                  <span key={f.model.id} title={`~${Math.round(f.tokensPerSec)} tok/s on ${f.onGpu ? 'GPU' : 'CPU'}`}
+                    className={`font-mono text-[11px] px-2 py-0.5 rounded border ${i === 0 ? 'border-ghost-green/50 text-ghost-green' : 'border-ghost-border text-ghost-muted'}`}>
+                    {f.model.label}{i === 0 && ' · best'}
+                  </span>
+                ));
+              })()}
+            </div>
+            <p className="font-mono text-[10px] text-ghost-muted mt-1.5">Your agent pulls the best one plus a smaller fallback automatically.</p>
           </div>
 
           <div className="mt-6 pt-4 border-t border-ghost-border">

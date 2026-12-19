@@ -1,0 +1,118 @@
+import { prisma } from './prisma';
+import { nodeAllocation } from './market';
+import { LADDER, fitOn, type LadderModel } from './model-ladder';
+
+const ONLINE_WINDOW_MS = 5 * 60 * 1000;
+const CACHE_MS = 15_000;
+
+export type ModelStatus = 'ready' | 'available' | 'cluster' | 'unavailable';
+
+export type ModelAvailability = {
+  id: string;
+  label: string;
+  paramsB: number;
+  tier: LadderModel['tier'];
+  quality: number;
+  status: ModelStatus;
+  /** ready: loaded on a node that fits. available: fits a node, needs a pull. cluster: only by pooling VRAM. */
+  nodesReady: number;     // fitting nodes with the model loaded
+  nodesIdle: number;      // …of which not running a job right now
+  nodesFit: number;       // fitting nodes (loaded or not)
+  bestTokensPerSec: number | null;
+  vramGb: number;
+};
+
+export type NetworkModels = {
+  generatedAt: string;
+  onlineNodes: number;
+  auto: string | null;            // what "auto" resolves to right now
+  autoReason: string;
+  models: ModelAvailability[];
+};
+
+let cache: { at: number; data: NetworkModels } | null = null;
+
+type LiveRow = {
+  id: string; ollamaUrl: string; modelsLoaded: string[]; peerUrl: string | null; tokensServed: number;
+  benchmarkScore: number | null; chainRegistered: boolean;
+  allocation: unknown; vramGb: number | null; ramGb: number | null; storageGb: number | null;
+};
+
+async function liveNodes(): Promise<{ nodes: LiveRow[]; busy: Set<string> }> {
+  const cutoff = new Date(Date.now() - ONLINE_WINDOW_MS);
+  const [nodes, busyJobs] = await Promise.all([
+    prisma.node.findMany({
+      where: { approved: true, status: 'active', lastHeartbeat: { gte: cutoff } },
+      select: {
+        id: true, ollamaUrl: true, modelsLoaded: true, peerUrl: true, tokensServed: true, benchmarkScore: true,
+        chainRegistered: true, allocation: true, vramGb: true, ramGb: true, storageGb: true,
+      },
+    }),
+    prisma.inferenceJob.findMany({ where: { status: 'processing' }, select: { nodeId: true } }),
+  ]);
+  return { nodes, busy: new Set(busyJobs.map(j => j.nodeId).filter(Boolean) as string[]) };
+}
+
+function hasModel(n: LiveRow, id: string) {
+  // Ollama reports "llama3.2:3b" or "llama3.2:3b-instruct-q4_K_M"; untagged = ":latest"
+  return n.modelsLoaded.some(m => m === id || m === `${id}:latest` || m.startsWith(`${id}-`));
+}
+
+export async function getNetworkModels(): Promise<NetworkModels> {
+  if (cache && Date.now() - cache.at < CACHE_MS) return cache.data;
+  const { nodes, busy } = await liveNodes();
+
+  const allocs = nodes.map(n => ({ n, a: nodeAllocation(n) }));
+  const poolVram = allocs.filter(x => x.n.peerUrl).reduce((s, x) => s + x.a.vram, 0);
+
+  const models: ModelAvailability[] = LADDER.map(m => {
+    let nodesFit = 0, nodesReady = 0, nodesIdle = 0;
+    let best: number | null = null;
+    for (const { n, a } of allocs) {
+      const fit = fitOn(m, { vramGb: a.vram, ramGb: a.ram, threads: a.cpu });
+      if (!fit) continue;
+      nodesFit++;
+      if (hasModel(n, m.id)) {
+        nodesReady++;
+        if (!busy.has(n.id)) nodesIdle++;
+        best = Math.max(best ?? 0, fit.tokensPerSec);
+      }
+    }
+    const status: ModelStatus = nodesReady > 0 ? 'ready'
+      : nodesFit > 0 ? 'available'
+      : poolVram >= m.vramGb * 1.15 ? 'cluster'      // pooled over llama.cpp RPC, ~15% overhead
+      : 'unavailable';
+    return {
+      id: m.id, label: m.label, paramsB: m.paramsB, tier: m.tier, quality: m.quality, status,
+      nodesReady, nodesIdle, nodesFit, bestTokensPerSec: best ? Math.round(best) : null, vramGb: m.vramGb,
+    };
+  });
+
+  // auto: best model with an idle node that already has it; else best loaded anywhere (queues briefly)
+  const byQuality = [...models].sort((a, b) => b.quality - a.quality);
+  const idle = byQuality.find(m => m.status === 'ready' && m.nodesIdle > 0);
+  const loaded = byQuality.find(m => m.status === 'ready');
+  const auto = idle?.id ?? loaded?.id ?? null;
+  const autoReason = idle
+    ? `${idle.label}: best model with a free node right now`
+    : loaded
+      ? `${loaded.label}: best loaded model; all its nodes are busy, so it may queue`
+      : 'No node has a model loaded yet';
+
+  const data: NetworkModels = {
+    generatedAt: new Date().toISOString(),
+    onlineNodes: nodes.length,
+    auto,
+    autoReason,
+    models,
+  };
+  cache = { at: Date.now(), data };
+  return data;
+}
+
+/** Resolve a requested model name: "auto"/empty → the best model available right now. */
+export async function resolveModelName(requested: string | undefined | null): Promise<string> {
+  if (requested && requested !== 'auto') return requested;
+  const net = await getNetworkModels();
+  return net.auto ?? process.env.OLLAMA_DEFAULT_MODEL ?? 'llama3.2:3b';
+}

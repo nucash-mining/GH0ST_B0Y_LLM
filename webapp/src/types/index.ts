@@ -6,6 +6,7 @@ export interface ChatMessage {
   queued?: boolean;
   timestamp: Date;
   usage?: { inputTokens: number; outputTokens: number; credits: number; costUsd: number; paidBy?: string };
+  servedBy?: string;   // model that actually answered (auto/fallback), or 'local · <model>'
 }
 
 export interface UserBalance {

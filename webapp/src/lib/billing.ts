@@ -16,6 +16,8 @@
  * so subscriptions can never leave hosts unpaid.
  */
 
+import { LADDER_BY_ID } from './model-ladder';
+
 export const CREDITS_PER_USD = Number(process.env.NEXT_PUBLIC_CREDITS_PER_USD ?? process.env.TOKENS_PER_USD ?? 100_000);
 export const PROVIDER_SHARE = Number(process.env.NEXT_PUBLIC_PROVIDER_SHARE ?? process.env.PROVIDER_REVENUE_SHARE ?? 0.8);
 
@@ -35,6 +37,8 @@ export const MODEL_TIERS: ModelTier[] = [
 ];
 
 export function tierForModel(model: string): ModelTier {
+  const known = LADDER_BY_ID[model];
+  if (known) return MODEL_TIERS.find(t => t.id === known.tier)!;
   const m = (model || '').toLowerCase();
   const size = m.match(/(\d+(?:\.\d+)?)b\b/);
   if (size) {

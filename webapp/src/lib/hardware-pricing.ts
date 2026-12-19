@@ -18,6 +18,8 @@
  * JOB_SLOT of hardware (VRAM depends on the model requested).
  */
 
+import { modelVramGb } from './model-ladder';
+
 export type ComponentId = 'vram' | 'cpu' | 'ram' | 'storage' | 'bandwidth';
 
 export type ComponentDef = {
@@ -47,19 +49,9 @@ export type Allocation = Record<ComponentId, number>;
 
 export const EMPTY_ALLOCATION: Allocation = { vram: 0, cpu: 0, ram: 0, storage: 0, bandwidth: 0 };
 
-/** VRAM one job needs for a given model name (GB). */
+/** VRAM one job needs for a given model name (GB) — from the model ladder. */
 export function vramForModel(model: string): number {
-  const m = model.toLowerCase();
-  const size = m.match(/(\d+(?:\.\d+)?)b\b/);
-  if (size) {
-    const b = parseFloat(size[1]);
-    if (b >= 60) return 48;
-    if (b >= 25) return 24;
-    if (b >= 12) return 16;
-    if (b >= 6) return 8;
-    return 4;
-  }
-  return 8; // untagged names (llama3.2, mistral, …) default to the ~7-8B variant
+  return modelVramGb(model);
 }
 
 /** Clamp/sanitize an allocation coming from a client. */

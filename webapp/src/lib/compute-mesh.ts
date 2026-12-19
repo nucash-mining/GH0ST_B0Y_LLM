@@ -1,4 +1,5 @@
 import { nodeAllocation } from './market';
+import { LADDER, LADDER_BY_ID, allocationCanRun, modelVramGb } from './model-ladder';
 /**
  * compute-mesh.ts
  *
@@ -23,7 +24,7 @@ import { prisma } from './prisma';
 const MODEL_VRAM: Record<string, number> = {
   'llama3.2:1b':   2,
   'llama3.2:3b':   3,
-  'llama3.2':      4,   // alias for 8b
+  'llama3.2':      3,   // untagged llama3.2 = the 3B model
   'llama3.2:8b':   5,
   'llama3.1:8b':   5,
   'mistral':       6,
@@ -62,13 +63,23 @@ const QUANT_FALLBACK: Record<string, string[]> = {
 const HEARTBEAT_TIMEOUT_MS = 5 * 60 * 1000;
 
 export function vramRequired(model: string): number {
+  if (LADDER_BY_ID[model]) return LADDER_BY_ID[model].vramGb;
   const exact = MODEL_VRAM[model];
   if (exact) return exact;
-  // Fuzzy match prefix
-  for (const [k, v] of Object.entries(MODEL_VRAM)) {
-    if (model.startsWith(k) || k.startsWith(model)) return v;
-  }
-  return 6; // conservative default
+  return modelVramGb(model);
+}
+
+/**
+ * Smaller models to try when the requested one can't be served: the explicit
+ * fallbacks below, then every lower rung of the model ladder, best first.
+ */
+function fallbacksFor(model: string): string[] {
+  const explicit = QUANT_FALLBACK[model] ?? [];
+  const req = LADDER_BY_ID[model];
+  const lower = LADDER.filter(m => (req ? m.quality < req.quality : m.vramGb < vramRequired(model)))
+    .sort((a, b) => b.quality - a.quality)
+    .map(m => m.id);
+  return [...new Set([...explicit, ...lower])].filter(m => m !== model);
 }
 
 // ── Node query helpers ────────────────────────────────────────────────────────
@@ -86,7 +97,6 @@ export type LiveNode = {
 
 export async function getLiveNodes(model?: string): Promise<LiveNode[]> {
   const cutoff = new Date(Date.now() - HEARTBEAT_TIMEOUT_MS);
-  const vram = model ? vramRequired(model) : 0;
 
   const rows = await prisma.node.findMany({
     where: {
@@ -114,9 +124,10 @@ export async function getLiveNodes(model?: string): Promise<LiveNode[]> {
     },
   });
 
-  // Only nodes whose operator SHARES enough VRAM (allocation, capped at detected VRAM).
+  // Only nodes whose operator SHARES enough to run it smoothly — on GPU, or CPU-only for
+  // small models (allocation, capped at detected hardware).
   return rows
-    .filter(n => vram === 0 || nodeAllocation(n).vram >= vram)
+    .filter(n => !model || allocationCanRun(nodeAllocation(n), model))
     .map(({ ramGb: _r, storageGb: _s, allocation: _a, ...n }) => n) as LiveNode[];
 }
 
@@ -178,8 +189,7 @@ export async function resolveCompute(
   if (cluster) return cluster;
 
   // 3. Try quantized fallback
-  const fallbacks = QUANT_FALLBACK[model] ?? [];
-  for (const fallbackModel of fallbacks) {
+  for (const fallbackModel of fallbacksFor(model)) {
     const fbNodes = await getLiveNodes(fallbackModel);
     if (fbNodes.length > 0) {
       const best = fbNodes.find(n => n.chainRegistered) ?? fbNodes[0];

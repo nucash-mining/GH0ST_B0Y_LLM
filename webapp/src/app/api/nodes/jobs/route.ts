@@ -2,7 +2,7 @@ import { getAgentNode } from '@/lib/node-auth';
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { nodeAllocation } from '@/lib/market';
-import { vramRequired } from '@/lib/compute-mesh';
+import { allocationCanRun } from '@/lib/model-ladder';
 
 // Agent polls this to claim a pending job
 export async function GET(req: NextRequest) {
@@ -15,9 +15,10 @@ export async function GET(req: NextRequest) {
 
   // Claim the oldest pending job this node may run. The conditional update makes the
   // claim atomic: if another node grabbed it first, count is 0 and we try the next one.
-  // Only take jobs whose model fits in the VRAM this operator chose to share.
-  const sharedVram = nodeAllocation(node).vram;
-  const fits = (model: string) => sharedVram >= vramRequired(model);
+  // Only take jobs whose model runs smoothly on what this operator chose to share
+  // (GPU, or CPU-only for small models).
+  const alloc = nodeAllocation(node);
+  const fits = (model: string) => allocationCanRun(alloc, model);
 
   let job = null;
   for (let attempt = 0; attempt < 3 && !job; attempt++) {

@@ -9,20 +9,21 @@ const HEARTBEAT_TIMEOUT_MS = 5 * 60 * 1000;
 /** Legacy helper used by the chat route before compute-mesh existed. */
 export async function resolveOllamaUrl(
   model?: string,
-): Promise<{ url: string; nodeId: string | null }> {
+): Promise<{ url: string; nodeId: string | null; model: string }> {
   const { resolveCompute } = await import('./compute-mesh');
-  const resolution = await resolveCompute(model ?? 'llama3.2');
+  const resolution = await resolveCompute(model ?? 'llama3.2:3b');
 
+  // resolution.model can differ from the request (smaller fallback) — callers must use it.
   if (resolution.type === 'single') {
-    return { url: resolution.url, nodeId: resolution.nodeId };
+    return { url: resolution.url, nodeId: resolution.nodeId, model: resolution.model };
   }
   if (resolution.type === 'cluster') {
-    return { url: resolution.url, nodeId: resolution.primaryNodeId };
+    return { url: resolution.url, nodeId: resolution.primaryNodeId, model: resolution.model };
   }
   if (resolution.type === 'fallback') {
-    return { url: resolution.url, nodeId: null };
+    return { url: resolution.url, nodeId: null, model: resolution.model };
   }
-  return { url: process.env.OLLAMA_URL ?? 'http://localhost:11434', nodeId: null };
+  return { url: process.env.OLLAMA_URL ?? 'http://localhost:11434', nodeId: null, model: resolution.model };
 }
 
 export async function updateHeartbeat(

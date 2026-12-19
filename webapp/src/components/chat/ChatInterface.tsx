@@ -9,13 +9,17 @@ import ReactMarkdown from 'react-markdown';
 import { Button } from '../ui/Button';
 import { formatTokens } from '@/lib/utils';
 import { tierForModel, CREDITS_PER_USD } from '@/lib/billing';
+import type { NetworkModels } from '@/lib/model-availability';
+import { detectLocalHardware, loadLocalEngine, planLocal, type LocalEngine, type LocalPlan } from '@/lib/local-llm';
 import type { ChatMessage } from '@/types';
 import type { ChatRecord } from '@/lib/vault';
 
 const POLL_MS = 2000;
 const POLL_TIMEOUT_MS = 5 * 60 * 1000; // 5 min
 
-export function ChatInterface({ models, defaultModel }: { models: string[]; defaultModel: string }) {
+const STATUS_MARK: Record<string, string> = { ready: '●', available: '◐', cluster: '◍', unavailable: '○' };
+
+export function ChatInterface() {
   const { data: session } = useSession();
   const { vault, privateMode, busy: vaultBusy, unlock } = useVault();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -25,7 +29,11 @@ export function ChatInterface({ models, defaultModel }: { models: string[]; defa
   const [streaming, setStreaming] = useState(false);
   const [balance, setBalance] = useState<number | null>(null);
   const [subCredits, setSubCredits] = useState<number | null>(null);
-  const [model, setModel] = useState(defaultModel || models[0] || 'llama3.2');
+  const [model, setModel] = useState('auto');
+  const [network, setNetwork] = useState<NetworkModels | null>(null);
+  const [localPlan, setLocalPlan] = useState<LocalPlan | null>(null);
+  const [localProgress, setLocalProgress] = useState('');
+  const localRef = useRef<LocalEngine | null>(null);
   const [ownNodeOnly, setOwnNodeOnly] = useState(false);
   const [notice, setNotice] = useState('');
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -34,7 +42,26 @@ export function ChatInterface({ models, defaultModel }: { models: string[]; defa
   const messagesRef = useRef<ChatMessage[]>([]);
   messagesRef.current = messages;
 
-  const tier = tierForModel(model);
+  const isLocal = model === 'local';
+  const effectiveModel = model === 'auto' ? network?.auto ?? 'llama3.2:3b' : model;
+  const tier = tierForModel(effectiveModel);
+
+  // What the online hardware can serve right now (refreshes; "auto" follows it)
+  useEffect(() => {
+    let alive = true;
+    const load = () => apiFetch('/api/models').then(r => r.ok ? r.json() : null).then(d => { if (alive && d) setNetwork(d); }).catch(() => {});
+    load();
+    const id = setInterval(load, 30_000);
+    return () => { alive = false; clearInterval(id); };
+  }, []);
+
+  // Plan the on-device model as soon as "This device" is chosen
+  useEffect(() => {
+    if (!isLocal || localPlan) return;
+    detectLocalHardware().then(hw => setLocalPlan(planLocal(hw))).catch(() => setNotice('Could not inspect this device.'));
+  }, [isLocal, localPlan]);
+
+  useEffect(() => () => { localRef.current?.dispose(); }, []);
 
   useEffect(() => {
     if (!session) return;
@@ -57,7 +84,7 @@ export function ChatInterface({ models, defaultModel }: { models: string[]; defa
       if (!rec) return;
       setChatId(rec.id);
       setChatCreated(rec.created);
-      setModel(rec.model);
+      setModel(rec.model.startsWith('local:') ? 'local' : rec.model);
       setMessages(rec.messages.filter(m => m.role !== 'system').map(m => ({
         id: crypto.randomUUID(), role: m.role, content: m.content, timestamp: new Date(m.ts ?? rec.updated),
       })));
@@ -79,7 +106,7 @@ export function ChatInterface({ models, defaultModel }: { models: string[]; defa
     const record: ChatRecord = {
       id: chatId,
       title: firstUser.slice(0, 60),
-      model,
+      model: isLocal ? `local:${localPlan?.modelId ?? 'device'}` : effectiveModel,
       created: chatCreated,
       updated: new Date().toISOString(),
       messages: msgs.map(m => ({ role: m.role, content: m.content, ts: m.timestamp.toISOString() })),
@@ -88,7 +115,7 @@ export function ChatInterface({ models, defaultModel }: { models: string[]; defa
       await vault.saveChat(record);
       if (usage) {
         await vault.log({
-          ts: new Date().toISOString(), model, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
+          ts: new Date().toISOString(), model: isLocal ? `local:${localPlan?.modelId ?? 'device'}` : effectiveModel, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
           credits: usage.credits, costUsd: usage.costUsd, paidBy: usage.paidBy, private: privateMode,
         });
       }
@@ -154,6 +181,29 @@ export function ChatInterface({ models, defaultModel }: { models: string[]; defa
 
     try {
       const memory = vault ? await vault.memory() : undefined;
+
+      // ── on-device: nothing leaves this machine, no credits ──
+      if (isLocal) {
+        if (!localPlan) throw new Error('Still checking this device…');
+        if (!localRef.current) {
+          setLocalProgress(`Preparing ${localPlan.label}…`);
+          localRef.current = await loadLocalEngine(localPlan, p =>
+            setLocalProgress(`${p.text}${p.fraction != null ? ` ${Math.round(p.fraction * 100)}%` : ''}`));
+          setLocalProgress('');
+        }
+        const msgs = [
+          ...(memory ? [{ role: 'system' as const, content: `GH0ST.MD — the user's persistent instructions and memory:\n\n${memory}` }] : []),
+          ...history,
+        ];
+        let text = '';
+        await localRef.current.chat(msgs, t => { text += t; updateAssistant(assistantMsg.id, { content: text }); }, abort.signal);
+        const inputTokens = Math.ceil(msgs.reduce((a, m) => a + m.content.length, 0) / 4);
+        const usage = { inputTokens, outputTokens: Math.ceil(text.length / 4), credits: 0, costUsd: 0, paidBy: 'local' };
+        updateAssistant(assistantMsg.id, { usage, servedBy: `this device · ${localPlan.label}` });
+        await persist(usage);
+        return;
+      }
+
       const res = await apiFetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -199,7 +249,7 @@ export function ChatInterface({ models, defaultModel }: { models: string[]; defa
           }
           if (data.done) {
             usage = data.usage;
-            updateAssistant(assistantMsg.id, { tokensUsed: data.tokensUsed, usage: data.usage });
+            updateAssistant(assistantMsg.id, { tokensUsed: data.tokensUsed, usage: data.usage, servedBy: data.model });
           }
           if (data.error) throw new Error(data.error);
         }
@@ -232,12 +282,23 @@ export function ChatInterface({ models, defaultModel }: { models: string[]; defa
     <div className="flex flex-col h-full">
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-ghost-border bg-ghost-darker">
         <div className="flex items-center gap-2">
-          <select value={model} onChange={e => setModel(e.target.value)}
-            className="bg-ghost-card border border-ghost-border text-ghost-text text-xs font-mono rounded px-2 py-1 focus:border-ghost-cyan outline-none">
-            {models.map(m => <option key={m} value={m}>{m}</option>)}
+          <select value={model} onChange={e => setModel(e.target.value)} aria-label="Model"
+            className="bg-ghost-card border border-ghost-border text-ghost-text text-xs font-mono rounded px-2 py-1 focus:border-ghost-cyan outline-none max-w-[14rem]">
+            <option value="auto">Auto · {network?.auto ?? 'best available'}</option>
+            <option value="local">This device · free &amp; private</option>
+            <optgroup label="Network models (● loaded ◐ fits a node ◍ pooled ○ offline)">
+              {(network?.models ?? []).slice().sort((a, b) => b.quality - a.quality).map(m => (
+                <option key={m.id} value={m.id} disabled={m.status === 'unavailable'}>
+                  {STATUS_MARK[m.status]} {m.label}{m.bestTokensPerSec ? ` · ~${m.bestTokensPerSec} tok/s` : ''}
+                </option>
+              ))}
+            </optgroup>
           </select>
-          <span className="hidden sm:inline text-[11px] font-mono text-ghost-muted" title="List price per million tokens">
-            ${tier.inputPerMTok}/${tier.outputPerMTok} per MTok in/out
+          <span className="hidden sm:inline text-[11px] font-mono text-ghost-muted"
+            title={isLocal ? localPlan?.why : model === 'auto' ? network?.autoReason : 'List price per million tokens'}>
+            {isLocal
+              ? (localPlan ? `${localPlan.label} via ${localPlan.engine} · ~${localPlan.approxMb >= 1024 ? `${(localPlan.approxMb / 1024).toFixed(1)} GB` : `${localPlan.approxMb} MB`}` : 'checking this device…')
+              : `$${tier.inputPerMTok}/$${tier.outputPerMTok} per MTok in/out`}
           </span>
         </div>
         <div className="flex items-center gap-3">
@@ -266,6 +327,14 @@ export function ChatInterface({ models, defaultModel }: { models: string[]; defa
         </div>
       </div>
 
+      {localProgress && (
+        <div className="px-4 py-2 border-b border-ghost-border bg-ghost-card font-mono text-[11px] text-ghost-cyan">{localProgress}</div>
+      )}
+      {isLocal && localPlan && !localProgress && messages.length === 0 && (
+        <div className="px-4 py-2 border-b border-ghost-border bg-ghost-card font-mono text-[11px] text-ghost-muted">
+          {localPlan.why}. The first message downloads the model once; after that it runs offline.
+        </div>
+      )}
       {notice && (
         <div className="px-4 py-2 border-b border-ghost-border bg-ghost-card font-mono text-[11px] text-ghost-muted">{notice}</div>
       )}
@@ -301,8 +370,11 @@ export function ChatInterface({ models, defaultModel }: { models: string[]; defa
                 <p className="whitespace-pre-wrap">{msg.content}</p>
               )}
               <div className="flex items-center justify-between gap-3 mt-1">
-                {msg.usage ? (
+                {msg.usage?.paidBy === 'local' ? (
+                  <p className="text-[11px] text-ghost-muted">{msg.servedBy} · free · stayed on this device</p>
+                ) : msg.usage ? (
                   <p className="text-[11px] text-ghost-muted">
+                    {msg.servedBy && <>{msg.servedBy} · </>}
                     {msg.usage.inputTokens.toLocaleString()} in · {msg.usage.outputTokens.toLocaleString()} out ·{' '}
                     {formatTokens(msg.usage.credits)} credits (${(msg.usage.credits / CREDITS_PER_USD).toFixed(4)})
                     {msg.usage.paidBy === 'subscription' && ' · plan'}
