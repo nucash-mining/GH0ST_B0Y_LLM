@@ -16,7 +16,6 @@ import { sepolia, mainnet } from 'viem/chains';
  * in /api/nodes/jobs/[id] when the ORACLE_PRIVATE_KEY env var is set.
  */
 
-const ADMIN_EMAIL = process.env.ADMIN_EMAIL ?? 'nucash@wattxchain.org';
 const REGISTRY_ADDRESS = process.env.COMPUTE_REGISTRY_ADDRESS as `0x${string}` | undefined;
 
 const REGISTRY_ABI = parseAbi([

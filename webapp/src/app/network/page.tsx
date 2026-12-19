@@ -1,4 +1,5 @@
 'use client';
+import { apiFetch } from '@/lib/api';
 import { useEffect, useState } from 'react';
 import { GlowCard } from '@/components/ui/GlowCard';
 import { Cpu, Zap, Link2, Globe, CheckCircle, Clock, Activity } from 'lucide-react';
@@ -38,7 +39,7 @@ export default function NetworkPage() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch('/api/network')
+    apiFetch('/api/network')
       .then(r => r.json())
       .then(d => { setNodes(d.nodes); setStats(d.stats); })
       .catch(() => {})

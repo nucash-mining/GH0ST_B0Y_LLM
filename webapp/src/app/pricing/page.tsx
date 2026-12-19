@@ -1,159 +1,225 @@
 'use client';
 import { useState } from 'react';
-import { useSession } from 'next-auth/react';
-import { useRouter } from 'next/navigation';
-import { Check, Server } from 'lucide-react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { useAccount, useSendTransaction } from 'wagmi';
+import { parseEther } from 'viem';
+import { Check, Server, ShieldCheck } from 'lucide-react';
+import { apiFetch } from '@/lib/api';
+import { useSession } from '@/lib/client-session';
 import { GlowCard } from '@/components/ui/GlowCard';
 import { Button } from '@/components/ui/Button';
 import { CryptoPayment } from '@/components/payment/CryptoPayment';
-import { PRICING_PLANS } from '@/types';
+import {
+  CREDITS_PER_USD, MODEL_TIERS, PLANS, PROVIDER_SHARE, maxIncludedUsd, planCredits, type Plan,
+} from '@/lib/billing';
 import { formatTokens } from '@/lib/utils';
+
+const RECEIVER = process.env.NEXT_PUBLIC_PAYMENT_RECEIVER as `0x${string}` | undefined;
+const ETH_PRICE = Number(process.env.NEXT_PUBLIC_ETH_PRICE_USD ?? 3000);
 
 export default function PricingPage() {
   const { data: session } = useSession();
   const router = useRouter();
+  const { isConnected } = useAccount();
+  const { sendTransactionAsync } = useSendTransaction();
   const [loading, setLoading] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [showCrypto, setShowCrypto] = useState(false);
 
-  async function handleStripe(planKey: string) {
-    if (!session) { router.push('/auth/signin?callbackUrl=/pricing'); return; }
-    setLoading(planKey);
+  function requireSignIn() {
+    if (session) return true;
+    router.push('/auth/signin?callbackUrl=/pricing');
+    return false;
+  }
+
+  async function payCard(planId: string) {
+    if (!requireSignIn()) return;
+    setLoading(`card-${planId}`);
+    setMsg(null);
     try {
-      const res = await fetch('/api/payments/stripe/create-session', {
+      const res = await apiFetch('/api/payments/stripe/create-session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ plan: planKey }),
+        body: JSON.stringify({ plan: planId }),
       });
-      const { url } = await res.json();
-      if (url) window.location.href = url;
+      const body = await res.json();
+      if (!res.ok || !body.url) throw new Error(body.error ?? 'Card checkout unavailable');
+      window.location.href = body.url;
+    } catch (e) {
+      setMsg({ ok: false, text: e instanceof Error ? e.message : 'Checkout failed' });
     } finally {
       setLoading(null);
     }
   }
 
-  const regularPlans = PRICING_PLANS.filter(p => !p.nodeProgram);
-  const nodePlan = PRICING_PLANS.find(p => p.nodeProgram)!;
+  async function payEth(plan: Plan) {
+    if (!requireSignIn()) return;
+    if (!session?.user.walletAddress) { setMsg({ ok: false, text: 'ETH payments need a wallet sign-in (the payment must come from that wallet).' }); return; }
+    if (!isConnected || !RECEIVER) { setMsg({ ok: false, text: 'Connect your wallet first.' }); return; }
+    setLoading(`eth-${plan.id}`);
+    setMsg(null);
+    try {
+      const eth = ((plan.priceUsd / ETH_PRICE) * 1.01).toFixed(6); // 1% buffer for price drift
+      const hash = await sendTransactionAsync({ to: RECEIVER, value: parseEther(eth) });
+      setMsg({ ok: true, text: 'Payment sent, waiting for confirmation…' });
+      // Verify (retry while the tx confirms)
+      for (let i = 0; i < 20; i++) {
+        const res = await apiFetch('/api/subscriptions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ planId: plan.id, txHash: hash }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (res.ok) {
+          setMsg({ ok: true, text: `${plan.name} active: ${formatTokens(body.creditsRemaining)} credits until ${new Date(body.periodEnd).toLocaleDateString()}` });
+          return;
+        }
+        if (res.status !== 400) throw new Error(body.error ?? 'Verification failed');
+        await new Promise(r => setTimeout(r, 6000));
+      }
+      throw new Error(`Couldn't confirm ${hash} yet. It will still count: open Account later or contact support with the hash.`);
+    } catch (e) {
+      setMsg({ ok: false, text: e instanceof Error ? e.message : 'Payment failed' });
+    } finally {
+      setLoading(null);
+    }
+  }
+
   const glows: ('cyan' | 'purple' | 'green')[] = ['cyan', 'purple', 'green'];
 
   return (
-    <div className="max-w-6xl mx-auto px-4 py-16">
-      <div className="text-center mb-12">
-        <h1 className="text-4xl font-mono font-bold text-ghost-cyan mb-3 tracking-widest">ORACLE ACCESS</h1>
-        <p className="text-ghost-muted font-mono text-sm">
-          Pay-as-you-go tokens or monthly subscriptions. Tokens never expire on one-time purchases.
+    <div className="max-w-6xl mx-auto px-4 py-16 space-y-14">
+      <header className="text-center space-y-3">
+        <h1 className="text-4xl font-mono font-bold text-ghost-cyan tracking-widest">ORACLE ACCESS</h1>
+        <p className="text-ghost-muted font-mono text-sm max-w-2xl mx-auto">
+          Pay per token, like the Claude API: input and output tokens are priced separately and depend on model size.
+          Or subscribe for a monthly allowance with bonus usage.
         </p>
-        <p className="text-ghost-green font-mono text-xs mt-2">
-          ✦ New accounts receive 10,000 free tokens
-        </p>
-      </div>
+        <p className="text-ghost-green font-mono text-xs">✦ New accounts receive 10,000 free credits</p>
+      </header>
 
-      {/* Regular plans */}
-      <div className="grid md:grid-cols-3 gap-5 mb-8">
-        {regularPlans.map((plan, i) => (
-          <GlowCard
-            key={plan.key}
-            glow={glows[i]}
-            className={`flex flex-col relative ${plan.highlight ? 'ring-1 ring-ghost-cyan/40' : ''}`}
-          >
-            {plan.highlight && (
-              <div className="absolute -top-3 left-1/2 -translate-x-1/2 px-3 py-0.5 bg-ghost-cyan text-ghost-black font-mono text-xs font-bold rounded-full">
-                POPULAR
-              </div>
-            )}
-            <div className="mb-4">
-              <div className="font-mono text-xs text-ghost-muted mb-1">
-                {plan.subscription ? 'MONTHLY' : 'ONE-TIME'}
-              </div>
-              <div className="font-mono font-bold text-ghost-cyan text-xl">{plan.name}</div>
-              <div className="text-3xl font-mono font-bold text-ghost-text mt-1">${plan.price}</div>
-              <div className="text-ghost-muted text-xs font-mono mt-1">{plan.description}</div>
-            </div>
-            <div className="text-ghost-green font-mono text-sm mb-4">
-              {formatTokens(plan.tokens)} tokens{plan.subscription ? ' / mo' : ''}
-            </div>
-            <ul className="space-y-2 mb-6 flex-1">
-              {plan.features.map(f => (
-                <li key={f} className="flex items-center gap-2 text-xs font-mono text-ghost-text">
-                  <Check size={12} className="text-ghost-green shrink-0" />
-                  {f}
-                </li>
-              ))}
-            </ul>
-            <Button
-              className="w-full justify-center"
-              variant={plan.highlight ? 'primary' : 'secondary'}
-              loading={loading === plan.key}
-              onClick={() => handleStripe(plan.key)}
-            >
-              {plan.subscription ? 'Subscribe' : 'Buy Tokens'}
-            </Button>
-          </GlowCard>
-        ))}
-      </div>
-
-      {/* Node Operator plan — full-width featured card */}
-      <div
-        className="relative rounded-2xl border p-8 mb-10 overflow-hidden"
-        style={{ borderColor: '#7b2fff40', background: 'linear-gradient(135deg, #13131f 60%, #7b2fff08)' }}
-      >
-        <div className="absolute inset-0 bg-radial-ghost opacity-60 pointer-events-none" />
-        <div className="relative flex flex-col md:flex-row gap-8">
-          <div className="flex-1">
-            <div className="flex items-center gap-2 mb-3">
-              <Server size={16} className="text-ghost-purple" />
-              <span className="font-mono text-xs text-ghost-purple tracking-widest">NODE OPERATOR PROGRAM</span>
-            </div>
-            <div className="font-mono font-bold text-ghost-cyan text-2xl mb-1">{nodePlan.name}</div>
-            <div className="text-4xl font-mono font-bold text-ghost-text mb-1">
-              ${nodePlan.price}
-              <span className="text-ghost-muted text-base font-normal"> / year</span>
-            </div>
-            <div className="text-ghost-muted text-xs font-mono mb-4">{nodePlan.description}</div>
-            <p className="text-ghost-text font-mono text-sm leading-relaxed max-w-lg">
-              Your own GH0ST_B0Y EV-LLM instance on dedicated NVIDIA DGX Air hardware.
-              Run any model. Earn by contributing compute, storage, and bandwidth to the
-              WATTX decentralized network.
-            </p>
-          </div>
-          <div className="flex-shrink-0 flex flex-col justify-between">
-            <ul className="space-y-2 mb-6">
-              {nodePlan.features.map(f => (
-                <li key={f} className="flex items-center gap-2 text-xs font-mono text-ghost-text">
-                  <Check size={12} className={f.includes('wattxchain') ? 'text-ghost-muted' : 'text-ghost-green'} />
-                  {f}
-                </li>
-              ))}
-            </ul>
-            <div className="flex flex-col gap-2">
-              <Link href="/node-program">
-                <Button variant="secondary" className="w-full justify-center border-ghost-purple/40 text-ghost-purple hover:border-ghost-purple">
-                  Learn More
-                </Button>
-              </Link>
-              <p className="text-ghost-muted/50 font-mono text-xs text-center">
-                Applications open when @wattxchain.org<br />email accounts are available
-              </p>
-            </div>
-          </div>
+      {msg && (
+        <div className={`max-w-2xl mx-auto p-3 rounded-lg border font-mono text-xs text-center ${msg.ok ? 'border-ghost-green/40 text-ghost-green bg-ghost-green/5' : 'border-ghost-red/40 text-ghost-red bg-ghost-red/5'}`}>
+          {msg.text}
         </div>
-      </div>
+      )}
 
-      {/* ETH payment */}
-      <div className="max-w-md mx-auto">
-        <button
-          onClick={() => setShowCrypto(v => !v)}
-          className="w-full text-center text-ghost-muted font-mono text-sm hover:text-ghost-purple transition-colors mb-4"
-        >
-          {showCrypto ? '▲ Hide' : '▼ Pay with ETH instead'}
-        </button>
-        {showCrypto && (
-          <CryptoPayment onSuccess={() => router.push('/account?payment=success')} />
-        )}
-      </div>
+      {/* Per-token rates */}
+      <section>
+        <h2 className="font-mono text-sm tracking-widest uppercase text-ghost-text mb-1">Usage rates</h2>
+        <p className="font-mono text-[11px] text-ghost-muted mb-4">
+          Per million tokens (MTok). 1 USD = {CREDITS_PER_USD.toLocaleString()} credits. Your GH0ST.MD is sent with each
+          message and billed as input, the same way CLAUDE.md is.
+        </p>
+        <div className="overflow-x-auto bg-ghost-card border border-ghost-border rounded-xl">
+          <table className="w-full font-mono text-xs">
+            <thead className="text-ghost-muted text-left">
+              <tr className="border-b border-ghost-border">
+                <th className="px-5 py-3 font-normal">Model tier</th>
+                <th className="px-3 py-3 font-normal">Examples</th>
+                <th className="px-3 py-3 font-normal text-right">Input / MTok</th>
+                <th className="px-3 py-3 font-normal text-right">Output / MTok</th>
+                <th className="px-5 py-3 font-normal text-right">1k in + 1k out</th>
+              </tr>
+            </thead>
+            <tbody>
+              {MODEL_TIERS.map(t => {
+                const usd = (1000 * t.inputPerMTok + 1000 * t.outputPerMTok) / 1e6;
+                return (
+                  <tr key={t.id} className="border-b border-ghost-border/50 last:border-0">
+                    <td className="px-5 py-3 text-ghost-cyan">{t.label}</td>
+                    <td className="px-3 py-3 text-ghost-muted">{t.examples}</td>
+                    <td className="px-3 py-3 text-right text-ghost-text">${t.inputPerMTok.toFixed(2)}</td>
+                    <td className="px-3 py-3 text-right text-ghost-text">${t.outputPerMTok.toFixed(2)}</td>
+                    <td className="px-5 py-3 text-right text-ghost-muted">{Math.ceil(usd * CREDITS_PER_USD).toLocaleString()} credits</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
-      <p className="text-center text-ghost-muted text-xs font-mono mt-8">
-        1 token ≈ 4 characters · 100K tokens ≈ $1 · ETH rate based on live price
+      {/* Plans */}
+      <section>
+        <h2 className="font-mono text-sm tracking-widest uppercase text-ghost-text mb-4">Monthly plans</h2>
+        <div className="grid md:grid-cols-3 gap-5">
+          {PLANS.map((p, i) => {
+            const bonus = Math.round((p.includedUsd / p.priceUsd - 1) * 100);
+            return (
+              <GlowCard key={p.id} glow={glows[i]} className={`flex flex-col relative ${i === 1 ? 'ring-1 ring-ghost-purple/40' : ''}`}>
+                {i === 1 && (
+                  <div className="absolute -top-3 left-1/2 -translate-x-1/2 px-3 py-0.5 bg-ghost-purple text-ghost-black font-mono text-xs font-bold rounded-full">POPULAR</div>
+                )}
+                <div className="font-mono font-bold text-ghost-cyan text-xl">{p.name}</div>
+                <div className="text-3xl font-mono font-bold text-ghost-text mt-1">${p.priceUsd}<span className="text-sm text-ghost-muted font-normal"> / mo</span></div>
+                <div className="font-mono text-sm text-ghost-green mt-3">
+                  ${p.includedUsd.toFixed(2)} of usage <span className="text-ghost-muted">(+{bonus}%)</span>
+                </div>
+                <div className="font-mono text-[11px] text-ghost-muted">{formatTokens(planCredits(p))} credits per month</div>
+                <ul className="space-y-2 my-5 flex-1">
+                  {p.features.map(f => (
+                    <li key={f} className="flex gap-2 text-xs font-mono text-ghost-text">
+                      <Check size={12} className="text-ghost-green shrink-0 mt-0.5" /> {f}
+                    </li>
+                  ))}
+                </ul>
+                <div className="space-y-2">
+                  <Button className="w-full justify-center" variant={i === 1 ? 'primary' : 'secondary'} loading={loading === `card-${p.id}`} onClick={() => payCard(p.id)}>
+                    Subscribe with card
+                  </Button>
+                  <Button className="w-full justify-center" variant="ghost" loading={loading === `eth-${p.id}`} onClick={() => payEth(p)} disabled={!RECEIVER}>
+                    Pay 1 month in ETH (~{(p.priceUsd / ETH_PRICE).toFixed(4)})
+                  </Button>
+                </div>
+              </GlowCard>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Host economics */}
+      <section className="grid md:grid-cols-2 gap-5">
+        <GlowCard glow="green">
+          <div className="flex items-center gap-2 font-mono text-sm font-bold text-ghost-green mb-3">
+            <Server size={16} /> Hosts get paid on every request
+          </div>
+          <ul className="space-y-2 font-mono text-xs text-ghost-muted">
+            <li>• The node that serves a request earns <span className="text-ghost-text">{Math.round(PROVIDER_SHARE * 100)}% of its list price</span>, whether you pay per token or with a plan.</li>
+            <li>• Plans only include as much usage as their price can cover at that rate: at most the plan price ÷ {PROVIDER_SHARE} (a ${PLANS[0].priceUsd} plan can include up to ${maxIncludedUsd(PLANS[0].priceUsd).toFixed(2)}). So a subscriber using their full allowance still pays providers in full.</li>
+            <li>• Components the network is short on earn a bigger slice: see <Link href="/stats" className="text-ghost-cyan hover:underline">network stats</Link>.</li>
+          </ul>
+          <Link href="/contribute" className="inline-block mt-4 font-mono text-xs text-ghost-green hover:underline">Estimate what your hardware earns →</Link>
+        </GlowCard>
+        <GlowCard glow="purple">
+          <div className="flex items-center gap-2 font-mono text-sm font-bold text-ghost-purple mb-3">
+            <ShieldCheck size={16} /> Private by choice
+          </div>
+          <ul className="space-y-2 font-mono text-xs text-ghost-muted">
+            <li>• Turn on private mode and the oracle keeps no chat content for your account.</li>
+            <li>• Chats, logs, GH0ST.MD and your spine are encrypted with a key from your wallet signature and stored on your machine or VPS.</li>
+            <li>• Want no one else&apos;s hardware to see a prompt? Use own-node-only mode with your own agent.</li>
+          </ul>
+          <Link href="/vault" className="inline-block mt-4 font-mono text-xs text-ghost-purple hover:underline">Open your vault →</Link>
+        </GlowCard>
+      </section>
+
+      {/* Top-ups */}
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="font-mono text-sm tracking-widest uppercase text-ghost-text">Pay as you go</h2>
+          <span className="font-mono text-[11px] text-ghost-muted">Credits never expire</span>
+        </div>
+        <div className="flex flex-wrap gap-3">
+          <Button variant="secondary" loading={loading === 'card-starter'} onClick={() => payCard('starter')}>$5 card top-up · 500K credits</Button>
+          <Button variant="ghost" onClick={() => { if (requireSignIn()) setShowCrypto(v => !v); }}>{showCrypto ? 'Hide' : 'Top up with'} ETH</Button>
+        </div>
+        {showCrypto && <div className="max-w-xl"><CryptoPayment onSuccess={() => setMsg({ ok: true, text: 'Credits added.' })} /></div>}
+      </section>
+
+      <p className="text-center font-mono text-[11px] text-ghost-muted">
+        Run your own GH0ST_B0Y instance? See the <Link href="/node-program" className="text-ghost-cyan hover:underline">node program</Link>.
       </p>
     </div>
   );

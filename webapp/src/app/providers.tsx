@@ -1,11 +1,12 @@
 'use client';
-import { SessionProvider } from 'next-auth/react';
+import { SessionProvider } from '@/lib/client-session';
 import { WagmiProvider } from 'wagmi';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RainbowKitProvider, darkTheme } from '@rainbow-me/rainbowkit';
 import '@rainbow-me/rainbowkit/styles.css';
 import { wagmiConfig } from '@/lib/wagmi-config';
 import { useState } from 'react';
+import { VaultProvider } from '@/lib/vault-context';
 export function Providers({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(() => new QueryClient());
 
@@ -21,7 +22,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
               fontStack: 'system',
             })}
           >
-            {children}
+            <VaultProvider>{children}</VaultProvider>
           </RainbowKitProvider>
         </QueryClientProvider>
       </WagmiProvider>

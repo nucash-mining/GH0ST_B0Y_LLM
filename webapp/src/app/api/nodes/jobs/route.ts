@@ -1,28 +1,41 @@
+import { getAgentNode } from '@/lib/node-auth';
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { nodeAllocation } from '@/lib/market';
+import { vramRequired } from '@/lib/compute-mesh';
 
 // Agent polls this to claim a pending job
 export async function GET(req: NextRequest) {
   const auth = req.headers.get('authorization')?.replace('Bearer ', '').trim();
   if (!auth) return Response.json({ error: 'Missing token' }, { status: 401 });
 
-  const node = await prisma.node.findUnique({ where: { id: auth } })
-    ?? await prisma.node.findUnique({ where: { agentToken: auth } });
+  const node = await getAgentNode(req);
 
   if (!node) return Response.json({ error: 'Node not found' }, { status: 404 });
 
-  // Claim the oldest pending job atomically
-  const job = await prisma.$transaction(async tx => {
-    const pending = await tx.inferenceJob.findFirst({
-      where: { status: 'pending' },
+  // Claim the oldest pending job this node may run. The conditional update makes the
+  // claim atomic: if another node grabbed it first, count is 0 and we try the next one.
+  // Only take jobs whose model fits in the VRAM this operator chose to share.
+  const sharedVram = nodeAllocation(node).vram;
+  const fits = (model: string) => sharedVram >= vramRequired(model);
+
+  let job = null;
+  for (let attempt = 0; attempt < 3 && !job; attempt++) {
+    const candidates = await prisma.inferenceJob.findMany({
+      where: { status: 'pending', OR: [{ targetNodeId: null }, { targetNodeId: node.id }] },
       orderBy: { createdAt: 'asc' },
+      select: { id: true, model: true, targetNodeId: true },
+      take: 20,
     });
-    if (!pending) return null;
-    return tx.inferenceJob.update({
-      where: { id: pending.id },
+    // A job pinned to this node (own-node mode) is taken even if over the shared limit.
+    const pick = candidates.find(c => c.targetNodeId === node.id || fits(c.model));
+    if (!pick) break;
+    const claimed = await prisma.inferenceJob.updateMany({
+      where: { id: pick.id, status: 'pending' },
       data: { status: 'processing', nodeId: node.id, claimedAt: new Date() },
     });
-  });
+    if (claimed.count === 1) job = await prisma.inferenceJob.findUnique({ where: { id: pick.id } });
+  }
 
   // Update heartbeat while we're here
   await prisma.node.update({

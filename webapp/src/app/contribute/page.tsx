@@ -1,6 +1,7 @@
 'use client';
+import { apiFetch, API_BASE } from '@/lib/api';
 import { useState, useEffect } from 'react';
-import { useSession } from 'next-auth/react';
+import { useSession } from '@/lib/client-session';
 import { useRouter } from 'next/navigation';
 import { useAccount, useWriteContract, useWaitForTransactionReceipt } from 'wagmi';
 import { useConnectModal } from '@rainbow-me/rainbowkit';
@@ -8,6 +9,8 @@ import { parseEther } from 'viem';
 import { GlowCard } from '@/components/ui/GlowCard';
 import { Button } from '@/components/ui/Button';
 import { CheckCircle, Link2 } from 'lucide-react';
+import { AllocationBuilder, type Specs } from '@/components/provider/AllocationBuilder';
+import { EMPTY_ALLOCATION, type Allocation } from '@/lib/hardware-pricing';
 
 const CONTRACT_ADDRESS = '0x54b8c1c669bceb0574d0622b2cf4c18e6efb15b8' as const;
 const CONTRACT_ABI = [
@@ -27,23 +30,13 @@ const CONTRACT_ABI = [
   },
 ] as const;
 
-const RESOURCES = [
-  { id: 'gpu',       label: 'GPU',       icon: '⚡', desc: 'Run LLM inference tasks',        earn: 'up to $0.40/hr' },
-  { id: 'cpu',       label: 'CPU',       icon: '🔲', desc: 'Tokenization & preprocessing',    earn: 'up to $0.05/hr' },
-  { id: 'ram',       label: 'RAM',       icon: '💾', desc: 'Model caching & context windows', earn: 'up to $0.03/GB/hr' },
-  { id: 'storage',   label: 'Storage',   icon: '🗄️', desc: 'Host model weights & datasets',  earn: 'up to $0.01/GB/mo' },
-  { id: 'bandwidth', label: 'Bandwidth', icon: '📡', desc: 'Stream results to users',         earn: 'up to $0.05/GB' },
-  { id: 'relay',     label: 'Relay',     icon: '🔗', desc: 'Route requests in the mesh',      earn: '$5–20/mo flat' },
-];
-
-const SPECS = [
-  { label: 'GPU Model',    key: 'gpuModel',   placeholder: 'RTX 4090, RX 7900 XTX…' },
-  { label: 'VRAM (GB)',    key: 'vramGb',     placeholder: '24', type: 'number' },
-  { label: 'CPU Model',   key: 'cpuModel',   placeholder: 'Ryzen 9 7950X, i9-14900K…' },
-  { label: 'RAM (GB)',     key: 'ramGb',      placeholder: '32', type: 'number' },
-  { label: 'Storage (GB)', key: 'storageGb',  placeholder: '2000', type: 'number' },
-  { label: 'Payout Wallet', key: 'walletAddress', placeholder: '0x…' },
-];
+/** Where agent scripts are downloaded from (this site) and which API the agent talks to. */
+function siteUrl() {
+  return typeof window === 'undefined' ? '' : `${window.location.origin}${process.env.PAGES_BASE_PATH ?? ''}`;
+}
+function apiBase() {
+  return API_BASE || siteUrl();
+}
 
 export default function ContributePage() {
   const { data: session, status } = useSession();
@@ -53,9 +46,11 @@ export default function ContributePage() {
   const { writeContract, data: txHash, isPending: txPending, error: txError } = useWriteContract();
   const { isSuccess: txConfirmed } = useWaitForTransactionReceipt({ hash: txHash });
 
-  const [resources, setResources] = useState<string[]>(['gpu']);
   const [name, setName] = useState('');
-  const [specs, setSpecs] = useState<Record<string, string>>({});
+  const [payout, setPayout] = useState('');
+  const [specs, setSpecs] = useState<Specs>({ vramGb: '', cpuThreads: '', ramGb: '', storageGb: '', uploadMbps: '' });
+  const [allocation, setAllocation] = useState<Allocation>({ ...EMPTY_ALLOCATION, vram: 8, cpu: 4, ram: 8, storage: 100, bandwidth: 20 });
+  const [hoursPerDay, setHoursPerDay] = useState(12);
   const [loading, setLoading] = useState(false);
   const [agentToken, setAgentToken] = useState<string | null>(null);
   const [error, setError] = useState('');
@@ -67,7 +62,7 @@ export default function ContributePage() {
     if (txConfirmed && txHash && walletAddress && !chainNotified) {
       setChainStep('done');
       setChainNotified(true);
-      fetch('/api/nodes/chain-register', {
+      apiFetch('/api/nodes/chain-register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${agentToken}` },
         body: JSON.stringify({ txHash, walletAddress, fingerprint: null }),
@@ -78,10 +73,6 @@ export default function ContributePage() {
   useEffect(() => {
     if (status === 'unauthenticated') router.push('/auth/signin?callbackUrl=/contribute');
   }, [status, router]);
-
-  function toggle(id: string) {
-    setResources(prev => prev.includes(id) ? prev.filter(r => r !== id) : [...prev, id]);
-  }
 
   async function registerOnChain() {
     if (!isConnected) { openConnectModal?.(); return; }
@@ -109,22 +100,21 @@ export default function ContributePage() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!resources.length) { setError('Select at least one resource to contribute'); return; }
+    if (Object.values(allocation).every(v => v === 0)) { setError('Share at least one component'); return; }
     setLoading(true);
     setError('');
     try {
-      const res = await fetch('/api/nodes/contribute', {
+      const res = await apiFetch('/api/nodes/contribute', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: name || `${session?.user?.email?.split('@')[0]}'s PC`,
-          resources,
-          gpuModel: specs.gpuModel || undefined,
-          cpuModel: specs.cpuModel || undefined,
+          name: name || `${session?.user?.walletAddress?.slice(0, 8) ?? session?.user?.email?.split('@')[0] ?? 'my'}'s rig`,
+          allocation,
+          hoursPerDay,
           vramGb: specs.vramGb ? parseInt(specs.vramGb) : undefined,
           ramGb: specs.ramGb ? parseInt(specs.ramGb) : undefined,
           storageGb: specs.storageGb ? parseInt(specs.storageGb) : undefined,
-          walletAddress: specs.walletAddress || undefined,
+          walletAddress: payout || session?.user?.walletAddress || undefined,
         }),
       });
       const data = await res.json();
@@ -140,7 +130,7 @@ export default function ContributePage() {
   if (status === 'loading') return null;
 
   return (
-    <div className="max-w-3xl mx-auto px-4 py-12 space-y-10">
+    <div className="max-w-6xl mx-auto px-4 py-12 space-y-10">
       <div className="text-center space-y-3">
         <div className="text-xs font-mono text-ghost-green tracking-widest uppercase">Hardware Network</div>
         <h1 className="text-3xl font-mono font-bold text-ghost-text">
@@ -184,20 +174,20 @@ export default function ContributePage() {
               <div>
                 <div className="text-ghost-muted font-mono text-xs mb-2 uppercase tracking-widest">Linux / macOS — one-line install</div>
                 <pre className="bg-ghost-darker rounded-lg p-3 text-xs font-mono text-ghost-cyan overflow-x-auto whitespace-pre-wrap break-all">
-{`curl -fsSL https://ghost-boy-llm.vercel.app/install.sh | bash -s -- --token ${agentToken}`}
+{`curl -fsSL ${siteUrl()}/install.sh | bash -s -- --token ${agentToken} --api ${apiBase()} --site ${siteUrl()}`}
                 </pre>
               </div>
               <div>
                 <div className="text-ghost-muted font-mono text-xs mb-2 uppercase tracking-widest">Windows — PowerShell one-liner</div>
                 <pre className="bg-ghost-darker rounded-lg p-3 text-xs font-mono text-ghost-cyan overflow-x-auto whitespace-pre-wrap break-all">
-{`iex (irm https://ghost-boy-llm.vercel.app/install.ps1); & "$env:USERPROFILE\\.ghostboy\\start.bat"`}
+{`$env:GHOSTBOY_API="${apiBase()}"; iex (irm ${siteUrl()}/install.ps1); & "$env:USERPROFILE\\.ghostboy\\start.bat"`}
                 </pre>
               </div>
               <div>
                 <div className="text-ghost-muted font-mono text-xs mb-2 uppercase tracking-widest">Manual (Python 3.8+)</div>
                 <pre className="bg-ghost-darker rounded-lg p-3 text-xs font-mono text-ghost-cyan overflow-x-auto whitespace-pre-wrap break-all">
-{`curl -O https://ghost-boy-llm.vercel.app/ghostboy-agent.py
-python3 ghostboy-agent.py --token ${agentToken}`}
+{`curl -O ${siteUrl()}/ghostboy-agent.py
+python3 ghostboy-agent.py --token ${agentToken} --api ${apiBase()}`}
                 </pre>
               </div>
             </div>
@@ -282,56 +272,36 @@ python3 ghostboy-agent.py --token ${agentToken}`}
           </GlowCard>
         </div>
       ) : (
-        <form onSubmit={handleSubmit} className="space-y-8">
-          <GlowCard glow="green">
-            <h2 className="text-ghost-green font-mono text-sm tracking-widest uppercase mb-4">What to Contribute</h2>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-              {RESOURCES.map(r => (
-                <button key={r.id} type="button" onClick={() => toggle(r.id)}
-                  className={`text-left p-3 rounded-lg border transition-all ${
-                    resources.includes(r.id)
-                      ? 'border-ghost-green bg-ghost-green/10 text-ghost-text'
-                      : 'border-ghost-border bg-ghost-darker text-ghost-muted hover:border-ghost-green/40'
-                  }`}>
-                  <div className="text-lg mb-1">{r.icon}</div>
-                  <div className="font-mono text-sm font-semibold">{r.label}</div>
-                  <div className="font-mono text-xs opacity-70 mt-0.5">{r.desc}</div>
-                  <div className="font-mono text-xs text-ghost-green mt-1">{r.earn}</div>
-                </button>
-              ))}
-            </div>
-          </GlowCard>
+        <form onSubmit={handleSubmit} className="space-y-6">
+          <AllocationBuilder
+            specs={specs} setSpecs={setSpecs}
+            allocation={allocation} setAllocation={setAllocation}
+            hoursPerDay={hoursPerDay} setHoursPerDay={setHoursPerDay}
+          />
 
           <GlowCard glow="cyan">
-            <h2 className="text-ghost-cyan font-mono text-sm tracking-widest uppercase mb-4">Your Hardware</h2>
-            <div className="space-y-3">
-              <div>
-                <label className="text-ghost-muted font-mono text-xs mb-1 block">Node Name</label>
-                <input value={name} onChange={e => setName(e.target.value)}
-                  placeholder={`${session?.user?.email?.split('@')[0] ?? 'my'}'s PC`}
-                  className="w-full bg-ghost-darker border border-ghost-border rounded-lg px-3 py-2 text-sm font-mono text-ghost-text placeholder:text-ghost-muted focus:border-ghost-cyan outline-none" />
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {SPECS.map(s => (
-                  <div key={s.key}>
-                    <label className="text-ghost-muted font-mono text-xs mb-1 block">{s.label}</label>
-                    <input
-                      type={s.type ?? 'text'}
-                      value={specs[s.key] ?? ''}
-                      onChange={e => setSpecs(p => ({ ...p, [s.key]: e.target.value }))}
-                      placeholder={s.placeholder}
-                      className="w-full bg-ghost-darker border border-ghost-border rounded-lg px-3 py-2 text-sm font-mono text-ghost-text placeholder:text-ghost-muted focus:border-ghost-cyan outline-none"
-                    />
-                  </div>
-                ))}
-              </div>
+            <h2 className="text-ghost-cyan font-mono text-xs tracking-widest uppercase mb-3">3 · Node details</h2>
+            <div className="grid sm:grid-cols-2 gap-3">
+              <label className="block">
+                <span className="text-ghost-muted font-mono text-[11px]">Node name</span>
+                <input value={name} onChange={e => setName(e.target.value)} placeholder="basement-rig"
+                  className="mt-1 w-full bg-ghost-darker border border-ghost-border rounded-lg px-3 py-2 text-sm font-mono text-ghost-text placeholder:text-ghost-muted focus:border-ghost-cyan outline-none" />
+              </label>
+              <label className="block">
+                <span className="text-ghost-muted font-mono text-[11px]">Payout wallet</span>
+                <input value={payout} onChange={e => setPayout(e.target.value)} placeholder={session?.user?.walletAddress ?? '0x…'}
+                  className="mt-1 w-full bg-ghost-darker border border-ghost-border rounded-lg px-3 py-2 text-sm font-mono text-ghost-text placeholder:text-ghost-muted focus:border-ghost-cyan outline-none" />
+              </label>
             </div>
+            <p className="text-ghost-muted font-mono text-[11px] mt-3">
+              You can change your allocation any time from the dashboard; the agent picks it up on its next heartbeat.
+            </p>
           </GlowCard>
 
           {error && <p className="text-ghost-red font-mono text-xs">{error}</p>}
 
           <Button type="submit" className="w-full justify-center" loading={loading}>
-            Register My Hardware
+            Register my hardware
           </Button>
         </form>
       )}

@@ -1,17 +1,10 @@
+import { getSession, isAdmin } from '@/lib/session';
 import { NextRequest } from 'next/server';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 
-const ADMIN_EMAIL = process.env.ADMIN_EMAIL ?? 'nucash@wattxchain.org';
-
-function isAdmin(email?: string | null) {
-  return email === ADMIN_EMAIL;
-}
-
 export async function GET(req: NextRequest) {
-  const session = await getServerSession(authOptions);
-  if (!isAdmin(session?.user?.email)) {
+  const session = await getSession(req);
+  if (!isAdmin(session)) {
     return Response.json({ error: 'Forbidden' }, { status: 403 });
   }
 
@@ -24,8 +17,8 @@ export async function GET(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
-  const session = await getServerSession(authOptions);
-  if (!isAdmin(session?.user?.email)) {
+  const session = await getSession(req);
+  if (!isAdmin(session)) {
     return Response.json({ error: 'Forbidden' }, { status: 403 });
   }
 

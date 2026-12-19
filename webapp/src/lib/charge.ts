@@ -1,0 +1,86 @@
+import { prisma } from './prisma';
+import { priceUsage, type Charge } from './billing';
+
+/**
+ * Charge a user for one completed request and pay the node that served it.
+ * Subscription allowance is used first, then the credit balance.
+ * The node earns PROVIDER_SHARE × list price regardless of how the user paid.
+ */
+export async function chargeUsage(opts: {
+  userId: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  nodeId: string | null;
+  private?: boolean;
+}): Promise<Charge & { paidBy: string }> {
+  const charge = priceUsage(opts.model, opts.inputTokens, opts.outputTokens);
+
+  const paidBy = await prisma.$transaction(async tx => {
+    let remaining = charge.credits;
+    let fromSub = 0;
+
+    const sub = await tx.subscription.findUnique({ where: { userId: opts.userId } });
+    const subActive = sub && sub.status === 'active' && (!sub.periodEnd || sub.periodEnd > new Date());
+    if (subActive && sub.creditsRemaining > 0) {
+      fromSub = Math.min(sub.creditsRemaining, remaining);
+      // Conditional decrement so two concurrent requests can't overdraw the allowance.
+      const res = await tx.subscription.updateMany({
+        where: { userId: opts.userId, creditsRemaining: { gte: fromSub } },
+        data: { creditsRemaining: { decrement: fromSub } },
+      });
+      if (res.count === 0) fromSub = 0;
+      remaining -= fromSub;
+    }
+
+    if (remaining > 0) {
+      await tx.tokenBalance.update({
+        where: { userId: opts.userId },
+        data: { balance: { decrement: remaining } },
+      });
+    }
+
+    const paidBy = fromSub === 0 ? 'balance' : remaining === 0 ? 'subscription' : 'mixed';
+    await tx.usageLog.create({
+      data: {
+        userId: opts.userId,
+        model: opts.model,
+        tokensUsed: charge.inputTokens + charge.outputTokens,
+        inputTokens: charge.inputTokens,
+        outputTokens: charge.outputTokens,
+        costUsd: charge.costUsd,
+        creditsCharged: charge.credits,
+        paidBy,
+        private: !!opts.private,
+      },
+    });
+
+    if (opts.nodeId) {
+      await tx.node.update({
+        where: { id: opts.nodeId },
+        data: { tokensServed: { increment: charge.inputTokens + charge.outputTokens } },
+      });
+      await tx.nodeEarning.create({
+        data: {
+          nodeId: opts.nodeId,
+          userId: opts.userId,
+          tokens: charge.inputTokens + charge.outputTokens,
+          usdValue: charge.providerUsd,
+        },
+      });
+    }
+    return paidBy;
+  });
+
+  return { ...charge, paidBy };
+}
+
+/** Credits a user can spend right now: subscription allowance + balance. */
+export async function spendableCredits(userId: string): Promise<number> {
+  const [bal, sub] = await Promise.all([
+    prisma.tokenBalance.findUnique({ where: { userId } }),
+    prisma.subscription.findUnique({ where: { userId } }),
+  ]);
+  const subOk = sub && sub.status === 'active' && (!sub.periodEnd || sub.periodEnd > new Date());
+  return (bal?.balance ?? 0) + (subOk ? sub.creditsRemaining : 0);
+}

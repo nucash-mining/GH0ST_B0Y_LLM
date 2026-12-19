@@ -29,6 +29,18 @@ export async function verifyEthPayment(txHash: `0x${string}`): Promise<{
   };
 }
 
+export function ethToUsd(ethAmount: string): number {
+  return parseFloat(ethAmount) * Number(process.env.ETH_PRICE_USD ?? 3000);
+}
+
+/**
+ * A payment only counts for the wallet that sent it. Without this, anyone could
+ * submit someone else's payment tx hash and take the credits.
+ */
+export function paymentBelongsTo(from: string, walletAddress?: string | null): boolean {
+  return !!walletAddress && from.toLowerCase() === walletAddress.toLowerCase();
+}
+
 export function ethToTokens(ethAmount: string): number {
   const ethPriceUsd = Number(process.env.ETH_PRICE_USD ?? 3000);
   const tokensPerUsd = Number(process.env.TOKENS_PER_USD ?? 100_000);

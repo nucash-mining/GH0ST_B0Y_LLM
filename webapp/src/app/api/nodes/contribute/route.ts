@@ -1,11 +1,11 @@
+import { getSession } from '@/lib/session';
 import { NextRequest } from 'next/server';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { randomUUID } from 'crypto';
+import { sanitizeAllocation } from '@/lib/hardware-pricing';
 
 export async function POST(req: NextRequest) {
-  const session = await getServerSession(authOptions);
+  const session = await getSession(req);
   if (!session?.user) {
     return Response.json({ error: 'Unauthorized' }, { status: 401 });
   }
@@ -17,11 +17,29 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: 'Unauthorized: no email or wallet in session' }, { status: 401 });
   }
 
-  const { name, walletAddress, resources, gpuModel, cpuModel, vramGb, ramGb, storageGb } =
-    await req.json();
+  const body = await req.json();
+  const { name, walletAddress, gpuModel, cpuModel, vramGb, ramGb, storageGb } = body;
+  const allocation = sanitizeAllocation(body.allocation);
+  const hoursPerDay = Math.min(24, Math.max(1, Math.round(Number(body.hoursPerDay) || 24)));
 
-  if (!name || !resources?.length) {
-    return Response.json({ error: 'name and resources are required' }, { status: 400 });
+  // Can't share more than you have (when specs are given).
+  if (vramGb != null) allocation.vram = Math.min(allocation.vram, vramGb);
+  if (ramGb != null) allocation.ram = Math.min(allocation.ram, ramGb);
+  if (storageGb != null) allocation.storage = Math.min(allocation.storage, storageGb);
+
+  // Legacy `resources` tags, derived from the allocation.
+  const resources: string[] = Array.isArray(body.resources) && body.resources.length
+    ? body.resources
+    : [
+        allocation.vram > 0 && 'gpu',
+        allocation.cpu > 0 && 'cpu',
+        allocation.ram > 0 && 'ram',
+        allocation.storage > 0 && 'storage',
+        allocation.bandwidth > 0 && 'bandwidth',
+      ].filter(Boolean) as string[];
+
+  if (!name || !resources.length) {
+    return Response.json({ error: 'name and at least one allocated component are required' }, { status: 400 });
   }
 
   const agentToken = randomUUID();
@@ -33,6 +51,8 @@ export async function POST(req: NextRequest) {
       name,
       walletAddress,
       resources,
+      allocation,
+      hoursPerDay,
       gpuModel,
       cpuModel,
       vramGb,
@@ -48,6 +68,8 @@ export async function POST(req: NextRequest) {
       approved: true, // PC nodes auto-approved; only active when agent is running
       walletAddress,
       resources,
+      allocation,
+      hoursPerDay,
       gpuModel,
       cpuModel,
       vramGb,

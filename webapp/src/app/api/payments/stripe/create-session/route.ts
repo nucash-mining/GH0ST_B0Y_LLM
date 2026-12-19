@@ -1,24 +1,55 @@
+import { getSession } from '@/lib/session';
 import { NextRequest } from 'next/server';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
 import { stripe, PLANS, type PlanKey } from '@/lib/stripe';
+import { PLAN_BY_ID, planCredits, type Plan } from '@/lib/billing';
 
 export async function POST(req: NextRequest) {
-  const session = await getServerSession(authOptions);
+  const session = await getSession(req);
   if (!session?.user?.id) {
     return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 });
   }
 
-  const { plan } = await req.json() as { plan: PlanKey };
-  const planConfig = PLANS[plan];
+  const { plan } = await req.json() as { plan: string };
+  // Where the user lands after checkout: the static frontend when split-hosted.
+  const frontend = process.env.FRONTEND_URL ?? process.env.NEXTAUTH_URL ?? 'http://localhost:3000';
+
+  // New plans (lib/billing.ts): monthly Stripe subscription; each paid invoice grants a period.
+  const sub = PLAN_BY_ID[plan as Plan['id']];
+  if (sub) {
+    const meta = { userId: session.user.id, plan: sub.id };
+    const checkout = await stripe.checkout.sessions.create({
+      mode: 'subscription',
+      payment_method_types: ['card'],
+      line_items: [{
+        price_data: {
+          currency: 'usd',
+          unit_amount: Math.round(sub.priceUsd * 100),
+          recurring: { interval: 'month' },
+          product_data: {
+            name: `GH0ST_B0Y ${sub.name}`,
+            description: `$${sub.includedUsd.toFixed(2)} of usage (${planCredits(sub).toLocaleString()} credits) per month`,
+          },
+        },
+        quantity: 1,
+      }],
+      metadata: meta,
+      subscription_data: { metadata: meta },
+      success_url: `${frontend}/account?payment=success`,
+      cancel_url: `${frontend}/pricing`,
+    });
+    return Response.json({ url: checkout.url });
+  }
+
+  const planConfig = PLANS[plan as PlanKey];
   if (!planConfig) {
     return new Response(JSON.stringify({ error: 'Invalid plan' }), { status: 400 });
   }
 
-  const baseUrl = process.env.NEXTAUTH_URL ?? 'http://localhost:3000';
+  const baseUrl = frontend;
 
   const checkoutSession = await stripe.checkout.sessions.create({
-    mode: planConfig.subscription ? 'subscription' : 'payment',
+    // Legacy packs are one-time: they were never credited on renewal.
+    mode: 'payment',
     payment_method_types: ['card'],
     line_items: [
       {
@@ -29,7 +60,6 @@ export async function POST(req: NextRequest) {
             name: `GH0ST_B0Y ${planConfig.name}`,
             description: `${planConfig.tokens.toLocaleString()} tokens`,
           },
-          ...(planConfig.subscription ? { recurring: { interval: 'month' } } : {}),
         },
         quantity: 1,
       },

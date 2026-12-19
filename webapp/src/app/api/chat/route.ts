@@ -1,71 +1,131 @@
+import { getSession } from '@/lib/session';
 import { NextRequest } from 'next/server';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
-import { streamChat, estimateTokens } from '@/lib/ollama';
+import { streamChat } from '@/lib/ollama';
 import { prisma } from '@/lib/prisma';
-import { resolveOllamaUrl, recordNodeUsage } from '@/lib/node-router';
+import { resolveOllamaUrl } from '@/lib/node-router';
+import { estimateTokens, priceUsage } from '@/lib/billing';
+import { chargeUsage, spendableCredits } from '@/lib/charge';
 
 export const runtime = 'nodejs';
 
+type Msg = { role: 'system' | 'user' | 'assistant'; content: string };
+
+const MAX_MEMORY_CHARS = 32_000;      // GH0ST.MD cap (~8k tokens)
+const RESERVED_OUTPUT_TOKENS = 512;   // affordability check before streaming
+const HEARTBEAT_TIMEOUT_MS = 5 * 60 * 1000;
+
+/**
+ * POST /api/chat
+ * {
+ *   messages: Msg[], model?: string,
+ *   memory?: string,        // GH0ST.MD from the user's vault — sent as context, billed as input, never stored
+ *   private?: boolean,      // keep no content on the oracle (queued jobs are wiped once delivered)
+ *   ownNodeOnly?: boolean,  // only run on a node this account operates
+ * }
+ */
 export async function POST(req: NextRequest) {
-  const session = await getServerSession(authOptions);
+  const session = await getSession(req);
   if (!session?.user?.id) {
-    return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 });
+    return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+  const userId = session.user.id;
+
+  const body = await req.json().catch(() => null);
+  const rawMessages: Msg[] = Array.isArray(body?.messages) ? body.messages : [];
+  if (!rawMessages.length) return Response.json({ error: 'No messages provided' }, { status: 400 });
+
+  const model: string = body.model || process.env.OLLAMA_DEFAULT_MODEL || 'llama3.2';
+  // Account-level private mode overrides the per-request flag.
+  const account = await prisma.user.findUnique({ where: { id: userId }, select: { privateMode: true } });
+  const isPrivate = !!body.private || !!account?.privateMode;
+  const ownNodeOnly = !!body.ownNodeOnly;
+
+  const messages: Msg[] = rawMessages
+    .filter(m => m && typeof m.content === 'string' && ['system', 'user', 'assistant'].includes(m.role))
+    .map(m => ({ role: m.role, content: m.content }));
+
+  // GH0ST.MD works like CLAUDE.md: persistent instructions prepended to every request.
+  const memory = typeof body.memory === 'string' ? body.memory.slice(0, MAX_MEMORY_CHARS).trim() : '';
+  if (memory) {
+    messages.unshift({ role: 'system', content: `GH0ST.MD — the user's persistent instructions and memory:\n\n${memory}` });
   }
 
-  const { messages, model } = await req.json();
-  if (!messages?.length) {
-    return new Response(JSON.stringify({ error: 'No messages provided' }), { status: 400 });
+  const inputTokens = messages.reduce((a, m) => a + estimateTokens(m.content), 0);
+  const needed = priceUsage(model, inputTokens, RESERVED_OUTPUT_TOKENS).credits;
+  if ((await spendableCredits(userId)) < needed) {
+    return Response.json({ error: 'Insufficient credits', needed }, { status: 402 });
   }
 
-  const balance = await prisma.tokenBalance.findUnique({ where: { userId: session.user.id } });
-  const estimatedCost = messages.reduce(
-    (acc: number, m: { content: string }) => acc + estimateTokens(m.content), 0
-  );
+  // ── routing ──────────────────────────────────────────────────────────────
+  let ollamaUrl: string | null = null;
+  let nodeId: string | null = null;
 
-  if (!balance || balance.balance < estimatedCost) {
-    return new Response(JSON.stringify({ error: 'Insufficient token balance' }), { status: 402 });
+  if (ownNodeOnly) {
+    const operatorEmail = session.user.email
+      ?? (session.user.walletAddress ? `${session.user.walletAddress}@wallet.ghost` : null);
+    const own = operatorEmail
+      ? await prisma.node.findFirst({ where: { operatorEmail } })
+      : null;
+    if (!own) {
+      return Response.json({ error: 'Own-node mode: this account has no registered node' }, { status: 409 });
+    }
+    const live = own.lastHeartbeat && own.lastHeartbeat.getTime() > Date.now() - HEARTBEAT_TIMEOUT_MS;
+    if (live && own.ollamaUrl) {
+      ollamaUrl = own.ollamaUrl;
+      nodeId = own.id;
+    } else {
+      // Queue it for the user's own agent only.
+      const job = await prisma.inferenceJob.create({
+        data: { userId, messages, model, private: isPrivate, targetNodeId: own.id },
+      });
+      return Response.json({ queued: true, jobId: job.id, ownNode: true });
+    }
+  } else {
+    const r = await resolveOllamaUrl(model);
+    nodeId = r.nodeId;
+    if (nodeId !== null || process.env.OLLAMA_URL) ollamaUrl = r.url;
   }
 
-  const { url: ollamaUrl, nodeId } = await resolveOllamaUrl(model);
-
-  // If no live node and no env fallback, queue the job for a worker agent
-  const hasLiveNode = nodeId !== null || process.env.OLLAMA_URL;
-  if (!hasLiveNode) {
+  if (!ollamaUrl) {
     const job = await prisma.inferenceJob.create({
-      data: { userId: session.user.id, messages, model: model ?? 'llama3.2' },
+      data: { userId, messages, model, private: isPrivate },
     });
     return Response.json({ queued: true, jobId: job.id });
   }
 
+  // ── stream ───────────────────────────────────────────────────────────────
   const encoder = new TextEncoder();
   let fullResponse = '';
+  const url = ollamaUrl;
 
   const stream = new ReadableStream({
     async start(controller) {
       try {
-        for await (const token of streamChat(messages, model, ollamaUrl)) {
+        for await (const token of streamChat(messages, model, url)) {
           fullResponse += token;
           controller.enqueue(encoder.encode(`data: ${JSON.stringify({ token })}\n\n`));
         }
 
-        const tokensUsed =
-          estimateTokens(messages.map((m: { content: string }) => m.content).join(' ')) +
-          estimateTokens(fullResponse);
+        const charge = await chargeUsage({
+          userId,
+          model,
+          inputTokens,
+          outputTokens: estimateTokens(fullResponse),
+          nodeId,
+          private: isPrivate,
+        });
 
-        await prisma.$transaction([
-          prisma.tokenBalance.update({
-            where: { userId: session.user.id },
-            data: { balance: { decrement: tokensUsed } },
-          }),
-          prisma.usageLog.create({
-            data: { userId: session.user.id, tokensUsed, model: model || 'llama3.2' },
-          }),
-        ]);
-
-        if (nodeId) await recordNodeUsage(nodeId, session.user.id, tokensUsed);
-
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ done: true, tokensUsed })}\n\n`));
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({
+          done: true,
+          tokensUsed: charge.inputTokens + charge.outputTokens,
+          usage: {
+            inputTokens: charge.inputTokens,
+            outputTokens: charge.outputTokens,
+            credits: charge.credits,
+            costUsd: charge.costUsd,
+            paidBy: charge.paidBy,
+          },
+        })}\n\n`));
         controller.close();
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Stream error';
@@ -76,10 +136,6 @@ export async function POST(req: NextRequest) {
   });
 
   return new Response(stream, {
-    headers: {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      Connection: 'keep-alive',
-    },
+    headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' },
   });
 }

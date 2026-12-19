@@ -1,3 +1,4 @@
+import { nodeAllocation } from './market';
 /**
  * compute-mesh.ts
  *
@@ -93,7 +94,6 @@ export async function getLiveNodes(model?: string): Promise<LiveNode[]> {
       status: 'active',
       lastHeartbeat: { gte: cutoff },
       ...(model ? { modelsLoaded: { has: model } } : {}),
-      ...(vram > 0 ? { vramGb: { gte: vram } } : {}),
     },
     orderBy: [
       { benchmarkScore: 'desc' }, // fastest first
@@ -106,12 +106,18 @@ export async function getLiveNodes(model?: string): Promise<LiveNode[]> {
       modelsLoaded: true,
       tokensServed: true,
       vramGb: true,
+      ramGb: true,
+      storageGb: true,
+      allocation: true,
       benchmarkScore: true,
       chainRegistered: true,
     },
   });
 
-  return rows as LiveNode[];
+  // Only nodes whose operator SHARES enough VRAM (allocation, capped at detected VRAM).
+  return rows
+    .filter(n => vram === 0 || nodeAllocation(n).vram >= vram)
+    .map(({ ramGb: _r, storageGb: _s, allocation: _a, ...n }) => n) as LiveNode[];
 }
 
 export async function getAllLiveNodes(): Promise<LiveNode[]> {

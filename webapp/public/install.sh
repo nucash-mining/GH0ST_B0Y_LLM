@@ -1,15 +1,22 @@
 #!/bin/bash
 # GH0ST_B0Y Node Agent Installer
-# Usage: curl -fsSL https://ghost-boy-llm.vercel.app/install.sh | bash -s -- --token YOUR_TOKEN
+# Usage: curl -fsSL https://<site>/install.sh | bash -s -- --token YOUR_TOKEN --api https://<oracle-api>
 
 set -e
 
-TOKEN=""
-for arg in "$@"; do
-  case $arg in
-    --token=*) TOKEN="${arg#*=}" ;;
-    --token)   shift; TOKEN="$1" ;;
+TOKEN="${GHOSTBOY_TOKEN:-}"
+API="${GHOSTBOY_API:-https://ghost-boy-llm.vercel.app}"
+SITE="${GHOSTBOY_SITE:-$API}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --token=*) TOKEN="${1#*=}" ;;
+    --token)   TOKEN="$2"; shift ;;
+    --api=*)   API="${1#*=}" ;;
+    --api)     API="$2"; shift ;;
+    --site=*)  SITE="${1#*=}" ;;
+    --site)    SITE="$2"; shift ;;
   esac
+  shift
 done
 
 echo ""
@@ -33,7 +40,7 @@ INSTALL_DIR="$HOME/.ghostboy"
 mkdir -p "$INSTALL_DIR"
 
 echo "[+] Downloading agent..."
-curl -fsSL "https://ghost-boy-llm.vercel.app/ghostboy-agent.py" -o "$INSTALL_DIR/ghostboy-agent.py"
+curl -fsSL "$SITE/ghostboy-agent.py" -o "$INSTALL_DIR/ghostboy-agent.py"
 chmod +x "$INSTALL_DIR/ghostboy-agent.py"
 
 echo "[+] Installing Python dependencies..."
@@ -41,14 +48,23 @@ python3 -m pip install rich --quiet
 
 if [ -z "$TOKEN" ]; then
   echo ""
-  echo "[?] Enter your agent token from ghost-boy-llm.vercel.app/contribute:"
+  echo "[?] Enter your agent token from the /contribute page:"
   read -r TOKEN
 fi
 
+# Secrets live in a private env file, not in world-readable launcher/unit files.
+umask 077
+cat > "$INSTALL_DIR/agent.env" << EOF
+GHOSTBOY_TOKEN=$TOKEN
+GHOSTBOY_API=$API
+EOF
+umask 022
+
 # Create launcher script
-cat > "$INSTALL_DIR/start.sh" << EOF
+cat > "$INSTALL_DIR/start.sh" << 'EOF'
 #!/bin/bash
-python3 "$INSTALL_DIR/ghostboy-agent.py" --token "$TOKEN"
+set -a; . "$HOME/.ghostboy/agent.env"; set +a
+exec python3 "$HOME/.ghostboy/ghostboy-agent.py"
 EOF
 chmod +x "$INSTALL_DIR/start.sh"
 
@@ -62,7 +78,8 @@ Description=GH0ST_B0Y Node Agent
 After=network.target
 
 [Service]
-ExecStart=python3 $INSTALL_DIR/ghostboy-agent.py --token $TOKEN
+EnvironmentFile=$INSTALL_DIR/agent.env
+ExecStart=/usr/bin/env python3 $INSTALL_DIR/ghostboy-agent.py
 Restart=always
 RestartSec=10
 User=$USER
@@ -81,5 +98,5 @@ echo ""
 echo "[✓] GH0ST_B0Y Node Agent installed at $INSTALL_DIR"
 echo ""
 echo "  Run now:   bash $INSTALL_DIR/start.sh"
-echo "  Or:        python3 $INSTALL_DIR/ghostboy-agent.py --token $TOKEN"
+echo "  Or:        python3 $INSTALL_DIR/ghostboy-agent.py --token <token> --api $API"
 echo ""

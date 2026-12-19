@@ -1,6 +1,6 @@
 'use client';
 import { Suspense, useState } from 'react';
-import { signIn } from 'next-auth/react';
+import { signIn } from '@/lib/client-session';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAccount, useSignMessage } from 'wagmi';
 import { ConnectButton } from '@rainbow-me/rainbowkit';
@@ -29,9 +29,8 @@ function SignInContent() {
         walletAddress: address,
         signature,
         message,
-        redirect: false,
       });
-      if (result?.error) throw new Error(result.error);
+      if (!result.ok) throw new Error(result.error);
       router.push(callbackUrl);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Wallet sign-in failed');
@@ -46,8 +45,8 @@ function SignInContent() {
     setLoadingEmail(true);
     setError('');
     try {
-      const result = await signIn('email', { email, redirect: false });
-      if (result?.error) throw new Error(result.error);
+      const result = await signIn('email', { email });
+      if (!result.ok) throw new Error(result.error);
       router.push(callbackUrl);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Email sign-in failed');

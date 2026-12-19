@@ -12,6 +12,7 @@ model User {
   email         String?   @unique
   walletAddress String?   @unique
   name          String?
+  privateMode   Boolean   @default(false)  // wallet-encrypted vault; oracle keeps no chat content
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
@@ -73,6 +74,9 @@ model Subscription {
   plan                 String
   status               String    @default("active")
   tokensPerMonth       Int
+  creditsRemaining     Int       @default(0)   // allowance left this period
+  periodEnd            DateTime?
+  priceUsd             Float     @default(0)
   startDate            DateTime  @default(now())
   endDate              DateTime?
   stripeSubscriptionId String?
@@ -87,6 +91,12 @@ model UsageLog {
   tokensUsed Int
   model      String
   prompt     String?
+  inputTokens  Int?
+  outputTokens Int?
+  costUsd      Float?   // list price of this request (see lib/billing.ts)
+  creditsCharged Int?
+  paidBy       String?  // subscription | balance | mixed
+  private      Boolean  @default(false)
   createdAt  DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -100,8 +110,8 @@ model Payment {
   method      String
   tokensAdded Int
   status      String   @default("pending")
-  externalId  String?
-  txHash      String?
+  externalId  String?  @unique   // Stripe session/invoice id — makes webhook retries idempotent
+  txHash      String?  @unique   // one credit grant per on-chain payment
   createdAt   DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -139,6 +149,10 @@ model Node {
   hardwareFingerprint String?   // keccak256(gpu+cpu+disk) reported by agent
   benchmarkScore      Int?      // tokens/sec × 100
   agentVersion        String?
+
+  // provider allocation (how much of each component is shared) — see lib/hardware-pricing.ts
+  allocation          Json?     // { vram, cpu, ram, storage, bandwidth }
+  hoursPerDay         Int       @default(24)
 
   earnings NodeEarning[]
   clusterJobs ComputeClusterNode[]
@@ -188,6 +202,8 @@ model InferenceJob {
   status      String    @default("pending") // pending | processing | completed | failed
   result      String?
   tokensUsed  Int?
+  private     Boolean   @default(false)  // content wiped once delivered
+  targetNodeId String?                   // own-node-only routing
   createdAt   DateTime  @default(now())
   claimedAt   DateTime?
   completedAt DateTime?

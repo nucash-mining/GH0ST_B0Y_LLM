@@ -1,3 +1,4 @@
+import { getAgentNode } from '@/lib/node-auth';
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 
@@ -18,8 +19,7 @@ export async function POST(req: NextRequest) {
   const auth = req.headers.get('authorization')?.replace('Bearer ', '').trim();
   if (!auth) return Response.json({ error: 'Missing token' }, { status: 401 });
 
-  const node = await prisma.node.findUnique({ where: { id: auth } })
-    ?? await prisma.node.findUnique({ where: { agentToken: auth } });
+  const node = await getAgentNode(req);
 
   if (!node) return Response.json({ error: 'Node not found' }, { status: 404 });
 

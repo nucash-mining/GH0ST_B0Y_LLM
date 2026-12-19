@@ -1,6 +1,7 @@
 'use client';
+import { apiFetch } from '@/lib/api';
 import { useEffect, useState } from 'react';
-import { useSession } from 'next-auth/react';
+import { useSession } from '@/lib/client-session';
 import { useRouter } from 'next/navigation';
 import { GlowCard } from '@/components/ui/GlowCard';
 import { Button } from '@/components/ui/Button';
@@ -23,6 +24,7 @@ type NodeData = {
   benchmarkScore: number | null;
   hardwareFingerprint: string | null;
   agentVersion: string | null;
+  agentToken: string | null;
 };
 
 type RegisterForm = {
@@ -51,7 +53,7 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (status !== 'authenticated') return;
-    fetch('/api/nodes/my')
+    apiFetch('/api/nodes/my')
       .then(r => r.json())
       .then(d => {
         const myNode = d.node;
@@ -76,7 +78,7 @@ export default function DashboardPage() {
     setSaving(true);
     setError('');
     try {
-      const res = await fetch('/api/nodes/register', {
+      const res = await apiFetch('/api/nodes/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -270,12 +272,12 @@ export default function DashboardPage() {
           <p className="text-ghost-muted font-mono text-xs mb-3">Run this script on your node server to stay marked as online and report loaded models every 60 seconds:</p>
           <pre className="bg-ghost-darker rounded-lg p-4 text-xs font-mono text-ghost-cyan overflow-x-auto">{`#!/bin/bash
 # Save as heartbeat.sh and run: bash heartbeat.sh
-NODE_ID="${node.id}"
-API="https://ghost-boy-llm.vercel.app/api/nodes/heartbeat"
+AGENT_TOKEN="${node.agentToken ?? ''}"  # keep this secret
+API="${(process.env.NEXT_PUBLIC_API_BASE || (typeof window !== 'undefined' ? window.location.origin : ''))}/api/nodes/heartbeat"
 
 while true; do
   curl -s -X POST "$API" \\
-    -H "Authorization: Bearer $NODE_ID" \\
+    -H "Authorization: Bearer $AGENT_TOKEN" \\
     -H "Content-Type: application/json"
   sleep 60
 done`}</pre>

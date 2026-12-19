@@ -1,6 +1,8 @@
+import { getAgentNode } from '@/lib/node-auth';
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { listModels } from '@/lib/ollama';
+import { nodeAllocation } from '@/lib/market';
 
 export async function POST(req: NextRequest) {
   const auth = req.headers.get('authorization')?.replace('Bearer ', '').trim();
@@ -19,8 +21,7 @@ export async function POST(req: NextRequest) {
     agentVersion,
   } = body;
 
-  const node = await prisma.node.findUnique({ where: { id: auth } })
-    ?? await prisma.node.findUnique({ where: { agentToken: auth } });
+  const node = await getAgentNode(req);
 
   if (!node) return Response.json({ error: 'Node not found' }, { status: 404 });
 
@@ -66,5 +67,8 @@ export async function POST(req: NextRequest) {
     nodeId:      node.id,
     chainRegistered: node.chainRegistered,
     peers,
+    // What the operator chose to share; the agent enforces vram/cpu limits.
+    allocation:  nodeAllocation({ ...node, vramGb: vramGb ?? node.vramGb, ramGb: ramGb ?? node.ramGb }),
+    hoursPerDay: node.hoursPerDay,
   });
 }

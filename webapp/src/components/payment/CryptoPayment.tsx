@@ -1,4 +1,5 @@
 'use client';
+import { apiFetch } from '@/lib/api';
 import { useState } from 'react';
 import { useAccount, useSendTransaction } from 'wagmi';
 import { parseEther } from 'viem';
@@ -34,7 +35,7 @@ export function CryptoPayment({ onSuccess }: { onSuccess: () => void }) {
         value: parseEther(selected.eth),
       });
 
-      const res = await fetch('/api/payments/crypto/verify', {
+      const res = await apiFetch('/api/payments/crypto/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ txHash: hash }),

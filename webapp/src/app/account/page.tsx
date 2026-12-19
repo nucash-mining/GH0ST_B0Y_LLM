@@ -1,45 +1,59 @@
-import { getServerSession } from 'next-auth';
-import { redirect } from 'next/navigation';
-import { authOptions } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
+'use client';
+import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { useSession } from '@/lib/client-session';
+import { apiFetch } from '@/lib/api';
 import { GlowCard } from '@/components/ui/GlowCard';
 import { Button } from '@/components/ui/Button';
 import { formatTokens, shortenAddress } from '@/lib/utils';
 
-export const dynamic = 'force-dynamic';
+type AccountData = {
+  balance: number;
+  totalUsed: number;
+  subscription: { plan: string; tokensPerMonth: number } | null;
+  recentUsage: { id: string; createdAt: string; model: string; tokensUsed: number }[];
+  recentPayments: { id: string; createdAt: string; method: string; tokensAdded: number }[];
+};
 
-export default async function AccountPage({
-  searchParams,
-}: {
-  searchParams: { payment?: string };
-}) {
-  const session = await getServerSession(authOptions);
-  if (!session) redirect('/auth/signin');
+export default function AccountPage() {
+  const router = useRouter();
+  const { data: session, status } = useSession();
+  const [data, setData] = useState<AccountData | null>(null);
+  const [error, setError] = useState('');
+  const [paymentSuccess, setPaymentSuccess] = useState(false);
 
-  const [balance, subscription, recentUsage, recentPayments] = await Promise.all([
-    prisma.tokenBalance.findUnique({ where: { userId: session.user.id } }),
-    prisma.subscription.findUnique({ where: { userId: session.user.id } }),
-    prisma.usageLog.findMany({
-      where: { userId: session.user.id },
-      orderBy: { createdAt: 'desc' },
-      take: 10,
-    }),
-    prisma.payment.findMany({
-      where: { userId: session.user.id },
-      orderBy: { createdAt: 'desc' },
-      take: 5,
-    }),
-  ]);
+  useEffect(() => {
+    setPaymentSuccess(new URLSearchParams(window.location.search).get('payment') === 'success');
+  }, []);
 
-  const totalUsed = await prisma.usageLog.aggregate({
-    where: { userId: session.user.id },
-    _sum: { tokensUsed: true },
-  });
+  useEffect(() => {
+    if (status === 'unauthenticated') router.replace('/auth/signin?callbackUrl=/account');
+    if (status !== 'authenticated') return;
+    apiFetch('/api/user/account')
+      .then(async r => {
+        if (!r.ok) throw new Error(`Oracle API error ${r.status}`);
+        setData(await r.json());
+      })
+      .catch(e => setError(e.message));
+  }, [status, router]);
+
+  if (error) {
+    return <div className="max-w-4xl mx-auto px-4 py-12 font-mono text-sm text-ghost-red">{error}</div>;
+  }
+  if (!session || !data) {
+    return (
+      <div className="min-h-[60vh] flex items-center justify-center">
+        <span className="text-ghost-cyan font-mono animate-pulse">Loading account…</span>
+      </div>
+    );
+  }
+
+  const { balance, subscription, recentUsage, recentPayments } = data;
 
   return (
     <div className="max-w-4xl mx-auto px-4 py-12">
-      {searchParams.payment === 'success' && (
+      {paymentSuccess && (
         <div className="mb-6 p-4 bg-ghost-green/10 border border-ghost-green/30 rounded-xl font-mono text-sm text-ghost-green">
           ✦ Payment successful — tokens added to your account
         </div>
@@ -70,10 +84,10 @@ export default async function AccountPage({
         <GlowCard glow="green">
           <div className="text-ghost-muted text-xs font-mono mb-3">TOKEN BALANCE</div>
           <div className="text-3xl font-mono font-bold text-ghost-green">
-            {formatTokens(balance?.balance ?? 0)}
+            {formatTokens(balance)}
           </div>
           <div className="text-ghost-muted text-xs font-mono mt-1">
-            {(totalUsed._sum.tokensUsed ?? 0).toLocaleString()} used total
+            {data.totalUsed.toLocaleString()} used total
           </div>
           {subscription && (
             <div className="mt-2 text-xs font-mono text-ghost-purple">

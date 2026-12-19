@@ -18,7 +18,7 @@ import urllib.request
 import urllib.error
 from datetime import datetime
 
-API_BASE = "https://ghost-boy-llm.vercel.app"
+API_BASE = os.environ.get("GHOSTBOY_API", "https://ghost-boy-llm.vercel.app").rstrip("/")  # override with --api
 OLLAMA_BASE = "http://localhost:11434"
 POLL_INTERVAL = 5      # seconds between job polls
 HEARTBEAT_INTERVAL = 60
@@ -203,7 +203,12 @@ def pull_model(model):
 
 
 def run_inference(messages, model):
-    payload = json.dumps({"model": model, "messages": messages, "stream": False}).encode()
+    body = {"model": model, "messages": messages, "stream": False}
+    # Respect the operator's CPU allocation (threads Ollama may use for this request).
+    cpu_threads = int(state.allocation.get("cpu") or 0)
+    if cpu_threads > 0:
+        body["options"] = {"num_thread": cpu_threads}
+    payload = json.dumps(body).encode()
     req = urllib.request.Request(
         f"{OLLAMA_BASE}/api/chat",
         data=payload,
@@ -254,6 +259,8 @@ class AgentState:
         self.log_lines = []
         self.node_id = None
         self.earnings_usd = 0.0
+        self.allocation = {}      # what the operator chose to share (from heartbeat)
+        self.hours_per_day = 24
 
     def log(self, msg, style="dim"):
         ts = datetime.now().strftime("%H:%M:%S")
@@ -360,11 +367,17 @@ def heartbeat_loop(token, gpu_model, cpu_model, vram_gb, ram_gb):
             "ramGb": ram_gb,
         }, token=token)
         if data and data.get("ok"):
+            alloc = data.get("allocation") or {}
+            if alloc != state.allocation:
+                shared = ", ".join(f"{k}={v}" for k, v in alloc.items() if v)
+                state.log(f"Allocation: {shared or 'nothing shared'}", "cyan")
             state.update(
                 last_heartbeat=datetime.now(),
                 models=models,
                 node_id=data.get("nodeId", state.node_id),
                 status="running",
+                allocation=alloc,
+                hours_per_day=data.get("hoursPerDay", 24),
             )
         else:
             state.log(f"Heartbeat failed: {err}", "red")
@@ -427,9 +440,15 @@ def vram_monitor():
 def main():
     global OLLAMA_BASE
     parser = argparse.ArgumentParser(description="GH0ST_B0Y Node Agent")
-    parser.add_argument("--token", required=True, help="Agent token from ghost-boy-llm.vercel.app/contribute")
+    parser.add_argument("--token", default=os.environ.get("GHOSTBOY_TOKEN"), help="Agent token from the /contribute page (or $GHOSTBOY_TOKEN)")
+    parser.add_argument("--api", default=None, help="Oracle API base URL (default: $GHOSTBOY_API or the hosted oracle)")
     parser.add_argument("--ollama-url", default=OLLAMA_BASE)
     args = parser.parse_args()
+    if not args.token:
+        parser.error("--token is required (or set GHOSTBOY_TOKEN)")
+    if args.api:
+        global API_BASE
+        API_BASE = args.api.rstrip("/")
 
     OLLAMA_BASE = args.ollama_url
 

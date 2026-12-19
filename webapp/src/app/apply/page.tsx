@@ -1,4 +1,5 @@
 'use client';
+import { apiFetch } from '@/lib/api';
 import { useState } from 'react';
 import { GlowCard } from '@/components/ui/GlowCard';
 import { Button } from '@/components/ui/Button';
@@ -29,7 +30,7 @@ export default function ApplyPage() {
     setLoading(true);
     setResult(null);
     try {
-      const res = await fetch('/api/nodes/apply', {
+      const res = await apiFetch('/api/nodes/apply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...form, resources: selectedResources }),

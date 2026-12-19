@@ -5,6 +5,7 @@ export interface ChatMessage {
   tokensUsed?: number;
   queued?: boolean;
   timestamp: Date;
+  usage?: { inputTokens: number; outputTokens: number; credits: number; costUsd: number; paidBy?: string };
 }
 
 export interface UserBalance {
@@ -21,9 +22,10 @@ export interface ChainStatus {
   name: string;
   type: string;
   status: 'online' | 'offline' | 'syncing';
-  blockHeight: number;
-  peers: number;
-  hashRate?: string;
+  blockHeight: number | null;
+  totalStake?: number | null;
+  latestHash?: string | null;
+  algorithms?: string[];
 }
 
 export interface PricingPlan {

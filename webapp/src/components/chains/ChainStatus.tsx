@@ -1,4 +1,5 @@
 'use client';
+import { apiFetch } from '@/lib/api';
 import { useEffect, useState } from 'react';
 import { GlowCard } from '../ui/GlowCard';
 
@@ -7,9 +8,10 @@ interface Chain {
   type: string;
   proof: string;
   status: 'online' | 'offline' | 'syncing';
-  blockHeight: number;
-  peers: number;
-  hashRate?: string;
+  blockHeight: number | null;
+  totalStake?: number | null;
+  latestHash?: string | null;
+  algorithms?: string[];
 }
 
 const CHAIN_COLORS: Record<string, 'cyan' | 'purple' | 'green'> = {
@@ -26,11 +28,11 @@ export function ChainStatus() {
   const [data, setData] = useState<{ chains: Chain[]; genesisHash: string } | null>(null);
 
   useEffect(() => {
-    fetch('/api/chains/status')
+    apiFetch('/api/chains/status')
       .then(r => r.json())
       .then(setData);
     const id = setInterval(() => {
-      fetch('/api/chains/status').then(r => r.json()).then(setData);
+      apiFetch('/api/chains/status').then(r => r.json()).then(setData);
     }, 10_000);
     return () => clearInterval(id);
   }, []);
@@ -66,16 +68,16 @@ export function ChainStatus() {
             <div className="space-y-1 mt-3">
               <div className="flex justify-between text-xs font-mono">
                 <span className="text-ghost-muted">block</span>
-                <span className="text-ghost-text">{chain.blockHeight.toLocaleString()}</span>
+                <span className="text-ghost-text">{chain.blockHeight?.toLocaleString() ?? '—'}</span>
               </div>
               <div className="flex justify-between text-xs font-mono">
-                <span className="text-ghost-muted">peers</span>
-                <span className="text-ghost-text">{chain.peers}</span>
+                <span className="text-ghost-muted">stake</span>
+                <span className="text-ghost-text">{chain.totalStake != null ? chain.totalStake.toFixed(2) : '—'}</span>
               </div>
-              {chain.hashRate && (
+              {chain.latestHash && (
                 <div className="flex justify-between text-xs font-mono">
-                  <span className="text-ghost-muted">hash</span>
-                  <span className="text-ghost-green">{chain.hashRate}</span>
+                  <span className="text-ghost-muted">tip</span>
+                  <span className="text-ghost-green">{chain.latestHash.slice(0, 10)}…</span>
                 </div>
               )}
             </div>

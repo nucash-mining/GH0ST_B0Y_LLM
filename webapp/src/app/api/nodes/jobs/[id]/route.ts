@@ -1,7 +1,8 @@
+import { getAgentNode } from '@/lib/node-auth';
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { recordNodeUsage } from '@/lib/node-router';
-import { estimateTokens } from '@/lib/ollama';
+import { estimateTokens } from '@/lib/billing';
+import { chargeUsage } from '@/lib/charge';
 
 // Agent submits completed job result
 export async function POST(
@@ -12,8 +13,7 @@ export async function POST(
   const auth = req.headers.get('authorization')?.replace('Bearer ', '').trim();
   if (!auth) return Response.json({ error: 'Missing token' }, { status: 401 });
 
-  const node = await prisma.node.findUnique({ where: { id: auth } })
-    ?? await prisma.node.findUnique({ where: { agentToken: auth } });
+  const node = await getAgentNode(req);
 
   if (!node) return Response.json({ error: 'Node not found' }, { status: 404 });
 
@@ -21,36 +21,26 @@ export async function POST(
   if (!job) return Response.json({ error: 'Job not found' }, { status: 404 });
   if (job.nodeId !== node.id) return Response.json({ error: 'Not your job' }, { status: 403 });
 
+  if (job.status !== 'processing') return Response.json({ error: 'Job already finished' }, { status: 409 });
+
   const { result, failed } = await req.json();
+  const messages = Array.isArray(job.messages) ? (job.messages as { content?: string }[]) : [];
+  const inputTokens = messages.reduce((a, m) => a + estimateTokens(m?.content ?? ''), 0);
+  const outputTokens = result ? estimateTokens(String(result)) : 0;
+  const tokensUsed = result ? inputTokens + outputTokens : 0;
 
-  const tokensUsed = result
-    ? estimateTokens(JSON.stringify(job.messages) + result)
-    : 0;
-
-  await prisma.$transaction(async tx => {
-    await tx.inferenceJob.update({
-      where: { id },
-      data: {
-        status: failed ? 'failed' : 'completed',
-        result: result ?? null,
-        tokensUsed,
-        completedAt: new Date(),
-      },
-    });
-
-    if (!failed && tokensUsed > 0) {
-      await tx.tokenBalance.update({
-        where: { userId: job.userId },
-        data: { balance: { decrement: tokensUsed } },
-      });
-      await tx.usageLog.create({
-        data: { userId: job.userId, tokensUsed, model: job.model },
-      });
-    }
+  await prisma.inferenceJob.update({
+    where: { id },
+    data: {
+      status: failed ? 'failed' : 'completed',
+      result: result ?? null,
+      tokensUsed,
+      completedAt: new Date(),
+    },
   });
 
   if (!failed && tokensUsed > 0) {
-    await recordNodeUsage(node.id, job.userId, tokensUsed);
+    await chargeUsage({ userId: job.userId, model: job.model, inputTokens, outputTokens, nodeId: node.id, private: job.private });
   }
 
   return Response.json({ ok: true, tokensUsed });

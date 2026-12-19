@@ -1,4 +1,5 @@
 'use client';
+import { apiFetch } from '@/lib/api';
 import { useEffect, useState } from 'react';
 
 interface Chain {
@@ -6,9 +7,10 @@ interface Chain {
   type: string;
   proof: string;
   status: 'online' | 'offline' | 'syncing';
-  blockHeight: number;
-  peers: number;
-  hashRate?: string;
+  blockHeight: number | null;
+  totalStake?: number | null;
+  latestHash?: string | null;
+  algorithms?: string[];
 }
 
 interface StatusData {
@@ -34,7 +36,7 @@ export function ChainDashboard() {
 
   useEffect(() => {
     const load = () =>
-      fetch('/api/chains/status').then(r => r.json()).then(setData).catch(() => {});
+      apiFetch('/api/chains/status').then(r => r.json()).then(setData).catch(() => {});
     load();
     const id = setInterval(() => { load(); setTick(t => t + 1); }, 8_000);
     return () => clearInterval(id);
@@ -123,9 +125,9 @@ function ChainCard({ chain, accent }: { chain: Chain; accent: string }) {
       {/* Stats */}
       <div className="space-y-0.5">
         <StatRow label="proof" value={chain.proof.replace('Proof of ', '')} color="#c8c8e0" />
-        <StatRow label="block" value={chain.blockHeight.toLocaleString()} color={accent} />
-        <StatRow label="peers" value={String(chain.peers)} color="#c8c8e0" />
-        {chain.hashRate && <StatRow label="hash" value={chain.hashRate} color="#00ff88" />}
+        <StatRow label="block" value={chain.blockHeight?.toLocaleString() ?? '—'} color={accent} />
+        <StatRow label="stake" value={chain.totalStake != null ? chain.totalStake.toFixed(2) : '—'} color="#c8c8e0" />
+        {chain.latestHash && <StatRow label="tip" value={`${chain.latestHash.slice(0, 10)}…`} color="#00ff88" />}
       </div>
     </div>
   );

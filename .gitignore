@@ -3,3 +3,11 @@ out/
 *.vsix
 .claude/
 *.log
+
+# GitHub Pages build
+webapp/out/
+webapp/.pages-build-stash/
+webapp/.env*.local
+
+# python bytecode
+__pycache__/
