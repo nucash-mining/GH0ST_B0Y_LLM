@@ -14,12 +14,15 @@ export async function grantPlanPeriod(opts: {
   userId: string;
   plan: Plan;
   amountUsd: number;
-  method: 'crypto' | 'stripe';
+  method: 'crypto' | 'stripe' | 'watt';
+  /** Paid months in one payment (WATT subscriptions can buy up to 12 at once). */
+  periods?: number;
   txHash?: string;
   externalId?: string;
   stripeSubscriptionId?: string;
 }): Promise<{ granted: boolean; creditsRemaining?: number; periodEnd?: Date | null }> {
-  const credits = planCredits(opts.plan);
+  const periods = Math.max(1, Math.floor(opts.periods ?? 1));
+  const credits = planCredits(opts.plan) * periods;
   const now = new Date();
   try {
     const sub = await prisma.$transaction(async tx => {
@@ -27,7 +30,7 @@ export async function grantPlanPeriod(opts: {
         data: {
           userId: opts.userId,
           amount: opts.amountUsd,
-          currency: opts.method === 'crypto' ? 'eth' : 'usd',
+          currency: opts.method === 'crypto' ? 'eth' : opts.method === 'watt' ? 'watt' : 'usd',
           method: `subscription:${opts.plan.id}`,
           tokensAdded: credits,
           status: 'completed',
@@ -37,16 +40,16 @@ export async function grantPlanPeriod(opts: {
       });
       const existing = await tx.subscription.findUnique({ where: { userId: opts.userId } });
       const stillActive = !!existing && existing.status === 'active' && !!existing.periodEnd && existing.periodEnd > now;
-      const periodEnd = new Date((stillActive ? existing!.periodEnd!.getTime() : now.getTime()) + PERIOD_MS);
+      const periodEnd = new Date((stillActive ? existing!.periodEnd!.getTime() : now.getTime()) + PERIOD_MS * periods);
       return tx.subscription.upsert({
         where: { userId: opts.userId },
         create: {
-          userId: opts.userId, plan: opts.plan.id, status: 'active', tokensPerMonth: credits,
+          userId: opts.userId, plan: opts.plan.id, status: 'active', tokensPerMonth: planCredits(opts.plan),
           creditsRemaining: credits, periodEnd, priceUsd: opts.plan.priceUsd,
           stripeSubscriptionId: opts.stripeSubscriptionId,
         },
         update: {
-          plan: opts.plan.id, status: 'active', tokensPerMonth: credits, priceUsd: opts.plan.priceUsd, periodEnd,
+          plan: opts.plan.id, status: 'active', tokensPerMonth: planCredits(opts.plan), priceUsd: opts.plan.priceUsd, periodEnd,
           creditsRemaining: stillActive ? { increment: credits } : credits,
           ...(opts.stripeSubscriptionId ? { stripeSubscriptionId: opts.stripeSubscriptionId } : {}),
         },
