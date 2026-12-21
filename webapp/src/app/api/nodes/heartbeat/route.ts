@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma';
 import { listModels } from '@/lib/ollama';
 import { nodeAllocation } from '@/lib/market';
 import { sanitizeAllocation } from '@/lib/hardware-pricing';
+import { recordUptime, maybeSettle } from '@/lib/payout';
 import { modelsForAllocation } from '@/lib/model-ladder';
 
 export async function POST(req: NextRequest) {
@@ -50,10 +51,11 @@ export async function POST(req: NextRequest) {
     ? await listModels(ollamaUrl).catch(() => node.modelsLoaded)
     : node.modelsLoaded;
 
+  const now = new Date();
   const updated = await prisma.node.update({
     where: { id: node.id },
     data: {
-      lastHeartbeat: new Date(),
+      lastHeartbeat: now,
       status:        'active',
       modelsLoaded,
       ...(ollamaUrl            ? { ollamaUrl }            : {}),
@@ -69,6 +71,10 @@ export async function POST(req: NextRequest) {
       ...allocationUpdate,
     },
   });
+
+  // Hardware kept online this epoch → availability pay (credited to the allocation in force now).
+  await recordUptime(node.id, node.lastHeartbeat, now, nodeAllocation(updated)).catch(err => console.error('[uptime]', err));
+  void maybeSettle();
 
   // Return peer list so the agent knows who else is online
   const peers = await prisma.node.findMany({

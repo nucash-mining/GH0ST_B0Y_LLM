@@ -183,14 +183,48 @@ model ComputeClusterNode {
 }
 
 model NodeEarning {
-  id        String   @id @default(cuid())
-  nodeId    String
-  userId    String
-  tokens    Int
-  usdValue  Float
-  createdAt DateTime @default(now())
+  id         String    @id @default(cuid())
+  nodeId     String
+  userId     String    // "network" for availability pay
+  tokens     Int       // tokens served (0 for availability pay)
+  usdValue   Float
+  kind       String    @default("work") // work = served a job · availability = hourly share for hardware kept online
+  credits    Int       @default(0)      // usdValue in credits (the token unit users pay in)
+  epochStart DateTime?                  // availability pay: the hour it settles
+  createdAt  DateTime  @default(now())
 
   node Node @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  @@index([nodeId, createdAt])
+  @@index([kind, createdAt])
+}
+
+/// Hardware a node kept online during one payout epoch: allocation × seconds, per component.
+model NodeUptime {
+  id           String   @id @default(cuid())
+  nodeId       String
+  epochStart   DateTime
+  seconds      Float    @default(0)
+  vramSec      Float    @default(0)
+  cpuSec       Float    @default(0)
+  ramSec       Float    @default(0)
+  storageSec   Float    @default(0)
+  bandwidthSec Float    @default(0)
+  updatedAt    DateTime @updatedAt
+
+  @@unique([nodeId, epochStart])
+  @@index([epochStart])
+}
+
+/// One settled availability-pay epoch (the row's existence is the settle lock).
+model PayoutEpoch {
+  epochStart DateTime @id
+  settledAt  DateTime @default(now())
+  revenueUsd Float    @default(0)
+  poolUsd    Float    @default(0)
+  paidUsd    Float    @default(0)
+  nodesPaid  Int      @default(0)
+  detail     Json?
 }
 
 model InferenceJob {

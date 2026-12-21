@@ -1,10 +1,13 @@
 import { prisma } from './prisma';
-import { priceUsage, type Charge } from './billing';
+import { priceUsage, CREDITS_PER_USD, type Charge } from './billing';
+import { WORK_SHARE } from './payout';
 
 /**
  * Charge a user for one completed request and pay the node that served it.
  * Subscription allowance is used first, then the credit balance.
- * The node earns PROVIDER_SHARE × list price regardless of how the user paid.
+ * The provider share (PROVIDER_SHARE × list price, however the user paid) is split:
+ * WORK_SHARE goes to the serving node now; the rest is pooled and paid hourly to every node
+ * keeping hardware online, by contribution and scarcity (see payout.ts).
  */
 export async function chargeUsage(opts: {
   userId: string;
@@ -65,7 +68,9 @@ export async function chargeUsage(opts: {
           nodeId: opts.nodeId,
           userId: opts.userId,
           tokens: charge.inputTokens + charge.outputTokens,
-          usdValue: charge.providerUsd,
+          usdValue: charge.providerUsd * WORK_SHARE,
+          credits: Math.floor(charge.providerUsd * WORK_SHARE * CREDITS_PER_USD),
+          kind: 'work',
         },
       });
     }

@@ -107,8 +107,9 @@ export async function getMarketSnapshot(): Promise<MarketSnapshot> {
   const tokensUsed24h = usage._sum.tokensUsed ?? 0;
   const revenueUsd24h = (usage._sum.costUsd ?? 0) + (legacyUsage._sum.tokensUsed ?? 0) / CREDITS_PER_USD;
   const providerShare = PROVIDER_SHARE;
-  // What nodes were actually credited in the last 24h (PROVIDER_SHARE × list price per job).
-  const poolUsdPerDay = earnings._sum.usdValue ?? revenueUsd24h * providerShare;
+  // Paid to nodes per day: PROVIDER_SHARE of revenue (work pay now + availability pay hourly).
+  // Before per-model pricing existed, earnings were the only record — use whichever is larger.
+  const poolUsdPerDay = Math.max(revenueUsd24h * providerShare, earnings._sum.usdValue ?? 0);
 
   const scarcity = Object.fromEntries(
     COMPONENTS.map(c => [c.id, scarcityFor(needed[c.id], online[c.id])]),
