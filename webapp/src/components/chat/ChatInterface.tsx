@@ -8,7 +8,9 @@ import { Send, Square, Trash2, Lock, Unlock, Brain, Server } from 'lucide-react'
 import ReactMarkdown from 'react-markdown';
 import { Button } from '../ui/Button';
 import { formatTokens } from '@/lib/utils';
-import { tierForModel, CREDITS_PER_USD } from '@/lib/billing';
+import { tierForModel, CREDITS_PER_USD, PLANS } from '@/lib/billing';
+import { ConnectButton } from '@rainbow-me/rainbowkit';
+import { useWalletLock } from '@/components/auth/WalletSessionGuard';
 import type { NetworkModels } from '@/lib/model-availability';
 import { detectLocalHardware, loadLocalEngine, planLocal, type LocalEngine, type LocalPlan } from '@/lib/local-llm';
 import type { ChatMessage } from '@/types';
@@ -19,6 +21,10 @@ const POLL_TIMEOUT_MS = 5 * 60 * 1000; // 5 min
 
 const STATUS_MARK: Record<string, string> = { ready: '●', available: '◐', cluster: '◍', unavailable: '○' };
 
+function short(addr: string | null) {
+  return addr ? `${addr.slice(0, 6)}…${addr.slice(-4)}` : 'your wallet';
+}
+
 export function ChatInterface() {
   const { data: session } = useSession();
   const { vault, privateMode, busy: vaultBusy, unlock } = useVault();
@@ -28,7 +34,8 @@ export function ChatInterface() {
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [balance, setBalance] = useState<number | null>(null);
-  const [subCredits, setSubCredits] = useState<number | null>(null);
+  const [sub, setSub] = useState<{ plan: string; creditsRemaining: number; creditsPerMonth: number; periodEnd: string | null } | null>(null);
+  const lock = useWalletLock();
   const [model, setModel] = useState('auto');
   const [network, setNetwork] = useState<NetworkModels | null>(null);
   const [localPlan, setLocalPlan] = useState<LocalPlan | null>(null);
@@ -67,7 +74,7 @@ export function ChatInterface() {
     if (!session) return;
     apiFetch('/api/user/balance').then(r => r.json()).then(d => setBalance(d.balance)).catch(() => {});
     apiFetch('/api/subscriptions').then(r => r.ok ? r.json() : null)
-      .then(d => setSubCredits(d?.subscription?.active ? d.subscription.creditsRemaining : null)).catch(() => {});
+      .then(d => setSub(d?.subscription?.active ? d.subscription : null)).catch(() => {});
   }, [session, streaming]);
 
   useEffect(() => {
@@ -163,6 +170,12 @@ export function ChatInterface() {
   async function sendMessage() {
     if (!input.trim() || streaming) return;
     setNotice('');
+
+    // Network chat spends this wallet's plan: the signed-in wallet must be the one connected.
+    if (!isLocal && !lock.matches) {
+      setNotice(`Connect ${short(lock.sessionWallet)} (the wallet your plan is locked to) to chat.`);
+      return;
+    }
 
     if (privateMode && !vault) {
       setNotice('Private mode is on: unlock your vault first so this chat is saved encrypted.');
@@ -318,7 +331,13 @@ export function ChatInterface() {
             </button>
           ) : null}
           <span className="text-xs font-mono text-ghost-muted">
-            {subCredits != null && <span className="text-ghost-purple">{formatTokens(subCredits)} plan · </span>}
+            {sub && (
+              <span className="text-ghost-purple" title={`${formatTokens(sub.creditsRemaining)} of ${formatTokens(sub.creditsPerMonth)} plan credits left${sub.periodEnd ? `, renews ${new Date(sub.periodEnd).toLocaleDateString()}` : ''}`}>
+                {PLANS.find(p => p.id === sub.plan)?.name ?? sub.plan} · {formatTokens(sub.creditsRemaining)} left
+                {sub.periodEnd && <span className="hidden md:inline"> · renews {new Date(sub.periodEnd).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span>}
+                {' · '}
+              </span>
+            )}
             {balance !== null && `${formatTokens(balance)} credits`}
           </span>
           <button onClick={newChat} className="text-ghost-muted hover:text-ghost-red transition-colors" title="New chat">
@@ -327,6 +346,15 @@ export function ChatInterface() {
         </div>
       </div>
 
+      {!isLocal && lock.sessionWallet && !lock.matches && !lock.reconnecting && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-ghost-border bg-ghost-card font-mono text-[11px] text-ghost-muted">
+          <span className="flex items-center gap-1">
+            <Lock size={12} className="text-ghost-purple" />
+            {sub ? 'Your plan' : 'Your account'} is locked to {short(lock.sessionWallet)}. Connect that wallet to chat.
+          </span>
+          <ConnectButton chainStatus="none" showBalance={false} accountStatus="address" />
+        </div>
+      )}
       {localProgress && (
         <div className="px-4 py-2 border-b border-ghost-border bg-ghost-card font-mono text-[11px] text-ghost-cyan">{localProgress}</div>
       )}

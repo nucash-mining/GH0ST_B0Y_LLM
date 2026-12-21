@@ -8,6 +8,10 @@ export async function POST(req: NextRequest) {
   if (!session?.user?.id) {
     return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 });
   }
+  // Plans belong to a wallet (chat only runs for wallet sessions), so card payments do too.
+  if (!session.user.walletAddress) {
+    return Response.json({ error: 'Sign in with your wallet to buy a plan: it is locked to that wallet' }, { status: 403 });
+  }
 
   const { plan } = await req.json() as { plan: string };
   // Where the user lands after checkout: the static frontend when split-hosted.

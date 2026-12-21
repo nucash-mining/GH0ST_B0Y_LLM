@@ -7,6 +7,7 @@ import '@rainbow-me/rainbowkit/styles.css';
 import { wagmiConfig } from '@/lib/wagmi-config';
 import { useState } from 'react';
 import { VaultProvider } from '@/lib/vault-context';
+import { WalletSessionGuard } from '@/components/auth/WalletSessionGuard';
 export function Providers({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(() => new QueryClient());
 
@@ -22,6 +23,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
               fontStack: 'system',
             })}
           >
+            <WalletSessionGuard />
             <VaultProvider>{children}</VaultProvider>
           </RainbowKitProvider>
         </QueryClientProvider>

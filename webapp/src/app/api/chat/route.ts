@@ -31,6 +31,10 @@ export async function POST(req: NextRequest) {
   if (!session?.user?.id) {
     return Response.json({ error: 'Unauthorized' }, { status: 401 });
   }
+  // Chat spends a subscription that belongs to a wallet: wallet-less sessions can't chat.
+  if (!session.user.walletAddress) {
+    return Response.json({ error: 'Chat is tied to your wallet: sign in with your wallet to use your plan' }, { status: 403 });
+  }
   const userId = session.user.id;
 
   const body = await req.json().catch(() => null);
