@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { listModels } from '@/lib/ollama';
 import { nodeAllocation } from '@/lib/market';
+import { sanitizeAllocation } from '@/lib/hardware-pricing';
 import { modelsForAllocation } from '@/lib/model-ladder';
 
 export async function POST(req: NextRequest) {
@@ -20,18 +21,36 @@ export async function POST(req: NextRequest) {
     hardwareFingerprint,
     benchmarkScore,
     agentVersion,
+    storageGb,
   } = body;
 
   const node = await getAgentNode(req);
 
   if (!node) return Response.json({ error: 'Node not found' }, { status: 404 });
 
+  // The operator can change what they share from the agent itself (desktop node manager):
+  // the agent token already controls this node, so it may set this node's allocation.
+  // Never more than the hardware reported.
+  let allocationUpdate: Record<string, unknown> = {};
+  if (body.allocation && typeof body.allocation === 'object') {
+    const a = sanitizeAllocation(body.allocation);
+    const v = vramGb ?? node.vramGb, r = ramGb ?? node.ramGb, st = storageGb ?? node.storageGb;
+    if (v != null) a.vram = Math.min(a.vram, v);
+    if (r != null) a.ram = Math.min(a.ram, r);
+    if (st != null) a.storage = Math.min(a.storage, st);
+    const resources = [a.vram > 0 && 'gpu', a.cpu > 0 && 'cpu', a.ram > 0 && 'ram', a.storage > 0 && 'storage',
+      a.bandwidth > 0 && 'bandwidth'].filter(Boolean) as string[];
+    allocationUpdate = { allocation: a, resources };
+  }
+  const hours = Number(body.hoursPerDay);
+  if (Number.isFinite(hours) && hours >= 1) allocationUpdate.hoursPerDay = Math.min(24, Math.round(hours));
+
   const ollamaUrl   = reportedUrl ?? node.ollamaUrl;
   const modelsLoaded = ollamaUrl
     ? await listModels(ollamaUrl).catch(() => node.modelsLoaded)
     : node.modelsLoaded;
 
-  await prisma.node.update({
+  const updated = await prisma.node.update({
     where: { id: node.id },
     data: {
       lastHeartbeat: new Date(),
@@ -46,6 +65,8 @@ export async function POST(req: NextRequest) {
       ...(hardwareFingerprint  ? { hardwareFingerprint }  : {}),
       ...(benchmarkScore       ? { benchmarkScore }       : {}),
       ...(agentVersion         ? { agentVersion }         : {}),
+      ...(typeof storageGb === 'number' && storageGb > 0 ? { storageGb: Math.round(storageGb) } : {}),
+      ...allocationUpdate,
     },
   });
 
@@ -69,9 +90,9 @@ export async function POST(req: NextRequest) {
     chainRegistered: node.chainRegistered,
     peers,
     // What the operator chose to share; the agent enforces vram/cpu limits.
-    allocation:  nodeAllocation({ ...node, vramGb: vramGb ?? node.vramGb, ramGb: ramGb ?? node.ramGb }),
+    allocation:  nodeAllocation(updated),
     // Models that run smoothly on that allocation; the agent pulls any it's missing.
-    recommendedModels: modelsForAllocation(nodeAllocation({ ...node, vramGb: vramGb ?? node.vramGb, ramGb: ramGb ?? node.ramGb })),
-    hoursPerDay: node.hoursPerDay,
+    recommendedModels: modelsForAllocation(nodeAllocation(updated)),
+    hoursPerDay: updated.hoursPerDay,
   });
 }

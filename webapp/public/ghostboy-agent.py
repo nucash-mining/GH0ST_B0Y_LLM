@@ -3,6 +3,12 @@
 GH0ST_B0Y Node Agent v2
 Connects your PC hardware to the decentralized EV-LLM network.
 Usage: python3 ghostboy-agent.py --token YOUR_AGENT_TOKEN
+
+  --headless            plain log lines instead of the full-screen display (used by the desktop node manager)
+  --no-install          never install Ollama; exit with a message if it isn't running
+  --no-pull             never download models; serve only what Ollama already has
+  --allocation-file F   JSON {"allocation": {vram,cpu,ram,storage,bandwidth}, "hoursPerDay": n}, re-read on
+                        every heartbeat, so what you share can change without restarting the agent
 """
 
 import argparse
@@ -22,6 +28,14 @@ API_BASE = os.environ.get("GHOSTBOY_API", "https://ghost-boy-llm.vercel.app").rs
 OLLAMA_BASE = "http://localhost:11434"
 POLL_INTERVAL = 5      # seconds between job polls
 HEARTBEAT_INTERVAL = 60
+HEADLESS = False
+ALLOCATION_FILE = None
+NO_PULL = False
+
+
+def ollama_env():
+    """The `ollama` CLI ignores --ollama-url; point it at the same server via OLLAMA_HOST."""
+    return dict(os.environ, OLLAMA_HOST=OLLAMA_BASE)
 
 
 # ── Try to import rich; install if missing ────────────────────────────────────
@@ -57,8 +71,8 @@ def detect_gpu():
             stderr=subprocess.DEVNULL, text=True
         ).strip().splitlines()
         if out:
-            name, vram = out[0].split(", ")
-            return name.strip(), int(float(vram.strip()))
+            name, vram_mib = out[0].rsplit(",", 1)
+            return name.strip(), round(float(vram_mib.strip()) / 1024)   # nvidia-smi reports MiB
     except Exception:
         pass
     # AMD ROCm
@@ -219,6 +233,13 @@ _pull_lock = threading.Lock()
 
 def ensure_models(models):
     """Pull recommended models we don't have yet, one at a time, in the background."""
+    if NO_PULL:
+        have = set(get_loaded_models())
+        missing = [m for m in models if m not in have and f"{m}:latest" not in have]
+        if missing and missing != getattr(state, "skipped_pulls", None):
+            state.log(f"Recommended for your allocation (not downloading, --no-pull): {', '.join(missing)}", "yellow")
+            state.skipped_pulls = missing
+        return
     have = set(get_loaded_models())
     missing = [m for m in models if m not in have and f"{m}:latest" not in have]
     with _pull_lock:
@@ -231,7 +252,8 @@ def ensure_models(models):
         for m in missing:
             state.log(f"Pulling {m} (fits your allocation)...", "yellow")
             try:
-                subprocess.run(["ollama", "pull", m], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run(["ollama", "pull", m], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               env=ollama_env())
                 state.log(f"Ready: {m}", "green")
             finally:
                 with _pull_lock:
@@ -243,7 +265,7 @@ def ensure_models(models):
 
 def pull_model(model):
     console.print(f"[cyan]Pulling {model} — this may take a few minutes...[/cyan]")
-    os.system(f"ollama pull {model}")
+    subprocess.run(["ollama", "pull", model], check=False, env=ollama_env())
 
 
 def run_inference(messages, model):
@@ -309,6 +331,8 @@ class AgentState:
     def log(self, msg, style="dim"):
         ts = datetime.now().strftime("%H:%M:%S")
         with self.lock:
+            if HEADLESS:
+                print(f"{ts} {msg}", flush=True)
             self.log_lines.append((ts, msg, style))
             if len(self.log_lines) > 20:
                 self.log_lines.pop(0)
@@ -400,16 +424,39 @@ def build_display():
 
 # ── Worker threads ────────────────────────────────────────────────────────────
 
-def heartbeat_loop(token, gpu_model, cpu_model, vram_gb, ram_gb):
+def read_allocation_file():
+    """The operator's chosen allocation, if the desktop manager (or the user) wrote one."""
+    if not ALLOCATION_FILE:
+        return None
+    try:
+        with open(ALLOCATION_FILE) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else None
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        state.log(f"Ignoring unreadable allocation file: {e}", "red")
+        return None
+
+
+def heartbeat_loop(token, gpu_model, cpu_model, vram_gb, ram_gb, storage_gb=None):
     while True:
         models = get_loaded_models()
-        data, err = api("POST", "/api/nodes/heartbeat", {
+        beat = {
             "ollamaUrl": OLLAMA_BASE,
             "gpuModel": gpu_model,
             "cpuModel": cpu_model,
             "vramGb": vram_gb,
             "ramGb": ram_gb,
-        }, token=token)
+            "storageGb": storage_gb,
+        }
+        chosen = read_allocation_file()
+        if chosen:
+            if isinstance(chosen.get("allocation"), dict):
+                beat["allocation"] = chosen["allocation"]
+            if chosen.get("hoursPerDay"):
+                beat["hoursPerDay"] = chosen["hoursPerDay"]
+        data, err = api("POST", "/api/nodes/heartbeat", beat, token=token)
         if data and data.get("ok"):
             alloc = data.get("allocation") or {}
             if data.get("recommendedModels"):
@@ -489,7 +536,16 @@ def main():
     parser.add_argument("--token", default=os.environ.get("GHOSTBOY_TOKEN"), help="Agent token from the /contribute page (or $GHOSTBOY_TOKEN)")
     parser.add_argument("--api", default=None, help="Oracle API base URL (default: $GHOSTBOY_API or the hosted oracle)")
     parser.add_argument("--ollama-url", default=OLLAMA_BASE)
+    parser.add_argument("--headless", action="store_true", help="Plain log output, no full-screen display")
+    parser.add_argument("--no-install", action="store_true", help="Never install Ollama automatically")
+    parser.add_argument("--no-pull", action="store_true", help="Never download models; serve only what Ollama already has")
+    parser.add_argument("--allocation-file", default=None, help="JSON file with the allocation to share (re-read every heartbeat)")
     args = parser.parse_args()
+    global HEADLESS, ALLOCATION_FILE
+    HEADLESS = args.headless
+    global NO_PULL
+    NO_PULL = args.no_pull
+    ALLOCATION_FILE = args.allocation_file
     if not args.token:
         parser.error("--token is required (or set GHOSTBOY_TOKEN)")
     if args.api:
@@ -498,10 +554,11 @@ def main():
 
     OLLAMA_BASE = args.ollama_url
 
-    console.print(Panel(
-        "[bold cyan]𝔾ℍ𝟘𝕊𝕋_𝔹𝟘𝕐 Node Agent[/bold cyan]\n[dim]Initializing hardware detection...[/dim]",
-        border_style="cyan"
-    ))
+    if not HEADLESS:
+        console.print(Panel(
+            "[bold cyan]𝔾ℍ𝟘𝕊𝕋_𝔹𝟘𝕐 Node Agent[/bold cyan]\n[dim]Initializing hardware detection...[/dim]",
+            border_style="cyan"
+        ))
 
     # Detect hardware
     state.log("Detecting hardware...", "cyan")
@@ -527,12 +584,19 @@ def main():
 
     # Start Ollama
     state.log("Starting Ollama...", "cyan")
+    if args.no_install and not is_ollama_running() and not shutil.which("ollama"):
+        state.log("Ollama is not installed. Install it from https://ollama.com/download, then start sharing again.", "red")
+        sys.exit(3)
     if not start_ollama():
         state.log("Ollama failed to start", "red")
+        if args.no_install:
+            sys.exit(3)
 
     # Pull default model if none loaded
     models = get_loaded_models()
-    if not models:
+    if not models and NO_PULL:
+        state.log("Ollama has no models and --no-pull is set: nothing to serve until you pull one.", "red")
+    elif not models:
         model = pick_default_model(vram_gb, ram_gb)
         state.log(f"Pulling {model}...", "yellow")
         pull_model(model)
@@ -541,12 +605,20 @@ def main():
     state.log(f"Models ready: {', '.join(models)}", "green")
 
     # Start background threads
-    threading.Thread(target=heartbeat_loop, args=(args.token, gpu_model, cpu_model, vram_gb, ram_gb), daemon=True).start()
+    threading.Thread(target=heartbeat_loop, args=(args.token, gpu_model, cpu_model, vram_gb, ram_gb, storage_gb), daemon=True).start()
     threading.Thread(target=job_loop, args=(args.token,), daemon=True).start()
     threading.Thread(target=vram_monitor, daemon=True).start()
 
     state.log("Connected to GH0ST_B0Y network", "green")
     state.update(status="running")
+
+    if HEADLESS:
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            state.log("GH0ST_B0Y agent stopped.")
+        return
 
     # Live TUI
     try:
