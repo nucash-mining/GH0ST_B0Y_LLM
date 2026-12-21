@@ -2,7 +2,7 @@ import { getAgentNode } from '@/lib/node-auth';
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { createPublicClient, http, parseAbi } from 'viem';
-import { sepolia, mainnet } from 'viem/chains';
+import { REGISTRY_ADDRESS as DEFAULT_REGISTRY, REGISTRY_CHAIN, REGISTRY_RPC_URL } from '@/lib/registry';
 
 /**
  * POST /api/nodes/chain-register
@@ -13,9 +13,9 @@ import { sepolia, mainnet } from 'viem/chains';
  * Body: { txHash: string, walletAddress: string, fingerprint: string }
  */
 
-const REGISTRY_ADDRESS = process.env.COMPUTE_REGISTRY_ADDRESS as `0x${string}` | undefined;
-const CHAIN_ID = Number(process.env.NEXT_PUBLIC_CHAIN_ID ?? 11155111);
-const CHAIN    = CHAIN_ID === 1 ? mainnet : sepolia;
+const REGISTRY_ADDRESS = (process.env.COMPUTE_REGISTRY_ADDRESS ?? DEFAULT_REGISTRY) as `0x${string}` | undefined;
+const CHAIN_ID = REGISTRY_CHAIN.id;
+const CHAIN    = REGISTRY_CHAIN;
 
 const REGISTRY_ABI = parseAbi([
   'event NodeRegistered(address indexed operator, bytes32 fingerprint, uint256 vramGb, uint256 stake)',
@@ -54,7 +54,7 @@ export async function POST(req: NextRequest) {
 
   // Verify the tx actually emitted NodeRegistered for this wallet
   try {
-    const client = createPublicClient({ chain: CHAIN, transport: http(process.env.RPC_URL) });
+    const client = createPublicClient({ chain: CHAIN, transport: http(REGISTRY_RPC_URL) });
     const receipt = await client.getTransactionReceipt({ hash: txHash as `0x${string}` });
 
     const verified =

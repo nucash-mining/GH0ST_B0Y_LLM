@@ -96,8 +96,11 @@ contract ComputeRegistry {
 
     // ── Constructor ───────────────────────────────────────────────────────────
 
-    constructor(address _oracle) {
-        owner  = msg.sender;
+    /// @param _owner  explicit, not msg.sender: deployed through the CREATE2 deterministic
+    ///                deployer (same address on every EVM chain), msg.sender is the factory.
+    constructor(address _owner, address _oracle) {
+        if (_owner == address(0) || _oracle == address(0)) revert Unauthorized();
+        owner  = _owner;
         oracle = _oracle;
     }
 

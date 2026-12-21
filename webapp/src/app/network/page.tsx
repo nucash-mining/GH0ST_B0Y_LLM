@@ -4,8 +4,9 @@ import { useEffect, useState } from 'react';
 import { GlowCard } from '@/components/ui/GlowCard';
 import { Cpu, Zap, Link2, Globe, CheckCircle, Clock, Activity } from 'lucide-react';
 
-const CONTRACT = '0x54b8c1c669bceb0574d0622b2cf4c18e6efb15b8';
-const ETHERSCAN = `https://sepolia.etherscan.io/address/${CONTRACT}`;
+import { REGISTRY_ADDRESS, REGISTRY_CHAIN, STAKE_SYMBOL, MIN_STAKE, explorerAddress } from '@/lib/registry';
+const CONTRACT = REGISTRY_ADDRESS;
+const ETHERSCAN = explorerAddress(CONTRACT);
 
 type NodeRow = {
   id: string;
@@ -78,7 +79,7 @@ export default function NetworkPage() {
           className="inline-flex items-center gap-2 text-ghost-purple font-mono text-xs hover:text-ghost-cyan transition-colors"
         >
           <Link2 size={12} />
-          ComputeRegistry · {CONTRACT.slice(0, 10)}…{CONTRACT.slice(-6)} · Sepolia
+          ComputeRegistry · {CONTRACT.slice(0, 10)}…{CONTRACT.slice(-6)} · {REGISTRY_CHAIN.name}
         </a>
       </div>
 
@@ -106,10 +107,10 @@ export default function NetworkPage() {
         <div className="flex-1">
           <div className="flex items-center gap-2 mb-1">
             <CheckCircle size={14} className="text-ghost-purple" />
-            <span className="font-mono text-sm font-bold text-ghost-purple">ComputeRegistry Contract · Sepolia</span>
+            <span className="font-mono text-sm font-bold text-ghost-purple">ComputeRegistry Contract · {REGISTRY_CHAIN.name}</span>
           </div>
           <p className="text-ghost-muted font-mono text-xs">
-            Nodes stake 0.01 ETH to join the on-chain registry. The oracle settles completed
+            Nodes stake {MIN_STAKE} {STAKE_SYMBOL} to join the on-chain registry. The oracle settles completed
             inference jobs on-chain, crediting node operators. Earnings are withdrawable at any time.
           </p>
         </div>
@@ -216,7 +217,7 @@ export default function NetworkPage() {
                     <div className="mt-2 flex items-center gap-2">
                       <span className="text-ghost-muted/50 font-mono text-xs">Operator:</span>
                       <a
-                        href={`https://sepolia.etherscan.io/address/${node.chainAddress}`}
+                        href={explorerAddress(node.chainAddress)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="text-ghost-purple font-mono text-xs hover:text-ghost-cyan transition-colors"
@@ -238,7 +239,7 @@ export default function NetworkPage() {
         <div className="font-mono font-bold text-ghost-text text-lg">Add your hardware to the mesh</div>
         <p className="text-ghost-muted font-mono text-sm max-w-md mx-auto">
           Any PC with a GPU can contribute. The agent auto-detects your hardware, benchmarks it,
-          and connects to the network. On-chain registration stakes 0.01 ETH and unlocks settlement rewards.
+          and connects to the network. On-chain registration stakes {MIN_STAKE} {STAKE_SYMBOL} and unlocks settlement rewards.
         </p>
         <a
           href="/contribute"

@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useAccount, useSendTransaction } from 'wagmi';
+import { useAccount, useSendTransaction, useSwitchChain } from 'wagmi';
 import { parseEther } from 'viem';
 import { Check, Server, ShieldCheck } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
@@ -15,13 +15,17 @@ import {
 } from '@/lib/billing';
 import { formatTokens } from '@/lib/utils';
 
+// Payments are verified on NEXT_PUBLIC_CHAIN_ID (lib/web3.ts): send them there, never on whatever
+// network the wallet happens to be on (it would be unverifiable, so no credits).
+const PAYMENT_CHAIN_ID = Number(process.env.NEXT_PUBLIC_CHAIN_ID ?? 11155111);
 const RECEIVER = process.env.NEXT_PUBLIC_PAYMENT_RECEIVER as `0x${string}` | undefined;
 const ETH_PRICE = Number(process.env.NEXT_PUBLIC_ETH_PRICE_USD ?? 3000);
 
 export default function PricingPage() {
   const { data: session } = useSession();
   const router = useRouter();
-  const { isConnected } = useAccount();
+  const { isConnected, chainId } = useAccount();
+  const { switchChainAsync } = useSwitchChain();
   const { sendTransactionAsync } = useSendTransaction();
   const [loading, setLoading] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -61,7 +65,8 @@ export default function PricingPage() {
     setMsg(null);
     try {
       const eth = ((plan.priceUsd / ETH_PRICE) * 1.01).toFixed(6); // 1% buffer for price drift
-      const hash = await sendTransactionAsync({ to: RECEIVER, value: parseEther(eth) });
+      if (chainId !== PAYMENT_CHAIN_ID) await switchChainAsync({ chainId: PAYMENT_CHAIN_ID });
+      const hash = await sendTransactionAsync({ chainId: PAYMENT_CHAIN_ID, to: RECEIVER, value: parseEther(eth) });
       setMsg({ ok: true, text: 'Payment sent, waiting for confirmation…' });
       // Verify (retry while the tx confirms)
       for (let i = 0; i < 20; i++) {

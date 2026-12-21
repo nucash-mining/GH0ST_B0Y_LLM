@@ -1,5 +1,6 @@
 'use client';
 import { apiFetch } from '@/lib/api';
+import { explorerAddress, explorerTx } from '@/lib/registry';
 import { useEffect, useState } from 'react';
 import { useSession } from '@/lib/client-session';
 import { useRouter } from 'next/navigation';
@@ -158,7 +159,7 @@ export default function DashboardPage() {
               <div className="flex gap-3">
                 <span className="text-ghost-muted w-28 shrink-0">Operator wallet</span>
                 <a
-                  href={`https://sepolia.etherscan.io/address/${node.chainAddress}`}
+                  href={explorerAddress(node.chainAddress ?? "")}
                   target="_blank" rel="noopener noreferrer"
                   className="text-ghost-purple hover:text-ghost-cyan break-all"
                 >
@@ -169,7 +170,7 @@ export default function DashboardPage() {
                 <div className="flex gap-3">
                   <span className="text-ghost-muted w-28 shrink-0">Registration tx</span>
                   <a
-                    href={`https://sepolia.etherscan.io/tx/${node.chainTxHash}`}
+                    href={explorerTx(node.chainTxHash)}
                     target="_blank" rel="noopener noreferrer"
                     className="text-ghost-cyan hover:text-ghost-purple break-all"
                   >

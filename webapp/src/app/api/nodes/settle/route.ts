@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { createPublicClient, createWalletClient, http, parseAbi, keccak256, toHex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { sepolia, mainnet } from 'viem/chains';
+import { REGISTRY_ADDRESS as DEFAULT_REGISTRY, REGISTRY_CHAIN, REGISTRY_RPC_URL } from '@/lib/registry';
 
 /**
  * POST /api/nodes/settle
@@ -16,14 +16,14 @@ import { sepolia, mainnet } from 'viem/chains';
  * in /api/nodes/jobs/[id] when the ORACLE_PRIVATE_KEY env var is set.
  */
 
-const REGISTRY_ADDRESS = process.env.COMPUTE_REGISTRY_ADDRESS as `0x${string}` | undefined;
+const REGISTRY_ADDRESS = (process.env.COMPUTE_REGISTRY_ADDRESS ?? DEFAULT_REGISTRY) as `0x${string}` | undefined;
 
 const REGISTRY_ABI = parseAbi([
   'function settleJob(bytes32 jobHash, address user, address[] calldata jobNodes, uint256 tokensUsed, uint256 costWei) external',
 ]);
 
-const CHAIN_ID = Number(process.env.NEXT_PUBLIC_CHAIN_ID ?? 11155111);
-const CHAIN    = CHAIN_ID === 1 ? mainnet : sepolia;
+const CHAIN_ID = REGISTRY_CHAIN.id;
+const CHAIN    = REGISTRY_CHAIN;
 
 export async function POST(req: NextRequest) {
   // This endpoint is for internal server-side calls only.
@@ -63,7 +63,7 @@ export async function POST(req: NextRequest) {
       const walletClient = createWalletClient({
         account,
         chain: CHAIN,
-        transport: http(process.env.RPC_URL),
+        transport: http(REGISTRY_RPC_URL),
       });
 
       const jobHash = keccak256(toHex(jobId));

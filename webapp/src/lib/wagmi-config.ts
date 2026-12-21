@@ -6,7 +6,7 @@ import {
   braveWallet, phantomWallet, okxWallet, trustWallet, zerionWallet, frameWallet, oneKeyWallet,
   ledgerWallet, safeWallet, talismanWallet, enkryptWallet, injectedWallet,
 } from '@rainbow-me/rainbowkit/wallets';
-import { sepolia, mainnet } from 'wagmi/chains';
+import { SUPPORTED_CHAINS } from './registry';
 import { createStorage } from 'wagmi';
 
 const noopStorage = {
@@ -18,7 +18,7 @@ const noopStorage = {
 export const wagmiConfig = getDefaultConfig({
   appName: 'GH0ST_B0Y Oracle',
   projectId: process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID ?? 'ghost-boy-oracle',
-  chains: [sepolia, mainnet],
+  chains: SUPPORTED_CHAINS,
   // Sign-in only needs a signature, so any EVM wallet works. Installed extensions that
   // announce themselves (EIP-6963) are listed automatically; "Browser Wallet" catches the rest.
   wallets: [

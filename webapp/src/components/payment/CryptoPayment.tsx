@@ -1,12 +1,15 @@
 'use client';
 import { apiFetch } from '@/lib/api';
 import { useState } from 'react';
-import { useAccount, useSendTransaction } from 'wagmi';
+import { useAccount, useSendTransaction, useSwitchChain } from 'wagmi';
 import { parseEther } from 'viem';
 import { Button } from '../ui/Button';
 import { GlowCard } from '../ui/GlowCard';
 import { formatTokens } from '@/lib/utils';
 
+// Payments are verified on NEXT_PUBLIC_CHAIN_ID (lib/web3.ts): send them there, never on whatever
+// network the wallet happens to be on (it would be unverifiable, so no credits).
+const PAYMENT_CHAIN_ID = Number(process.env.NEXT_PUBLIC_CHAIN_ID ?? 11155111);
 const RECEIVER = process.env.NEXT_PUBLIC_PAYMENT_RECEIVER as `0x${string}` | undefined;
 const ETH_PRICE = 3000;
 const TOKENS_PER_USD = 100_000;
@@ -18,8 +21,9 @@ const ETH_PACKAGES = [
 ];
 
 export function CryptoPayment({ onSuccess }: { onSuccess: () => void }) {
-  const { address, isConnected } = useAccount();
+  const { address, isConnected, chainId } = useAccount();
   const { sendTransactionAsync } = useSendTransaction();
+  const { switchChainAsync } = useSwitchChain();
   const [selected, setSelected] = useState(ETH_PACKAGES[0]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -30,7 +34,9 @@ export function CryptoPayment({ onSuccess }: { onSuccess: () => void }) {
     setError('');
 
     try {
+      if (chainId !== PAYMENT_CHAIN_ID) await switchChainAsync({ chainId: PAYMENT_CHAIN_ID });
       const hash = await sendTransactionAsync({
+        chainId: PAYMENT_CHAIN_ID,
         to: RECEIVER,
         value: parseEther(selected.eth),
       });

@@ -3,7 +3,8 @@ import { apiFetch, API_BASE } from '@/lib/api';
 import { useState, useEffect } from 'react';
 import { useSession } from '@/lib/client-session';
 import { useRouter } from 'next/navigation';
-import { useAccount, useWriteContract, useWaitForTransactionReceipt } from 'wagmi';
+import { useAccount, useWriteContract, useWaitForTransactionReceipt, useSwitchChain, usePublicClient } from 'wagmi';
+import { REGISTRY_ADDRESS, REGISTRY_CHAIN, STAKE_SYMBOL, MIN_STAKE, explorerAddress, explorerTx } from '@/lib/registry';
 import { useConnectModal } from '@rainbow-me/rainbowkit';
 import { parseEther } from 'viem';
 import { GlowCard } from '@/components/ui/GlowCard';
@@ -12,7 +13,7 @@ import { CheckCircle, Link2 } from 'lucide-react';
 import { AllocationBuilder, type Specs } from '@/components/provider/AllocationBuilder';
 import { EMPTY_ALLOCATION, type Allocation } from '@/lib/hardware-pricing';
 
-const CONTRACT_ADDRESS = '0x54b8c1c669bceb0574d0622b2cf4c18e6efb15b8' as const;
+const CONTRACT_ADDRESS = REGISTRY_ADDRESS;
 const CONTRACT_ABI = [
   {
     inputs: [
@@ -41,10 +42,12 @@ function apiBase() {
 export default function ContributePage() {
   const { data: session, status } = useSession();
   const router = useRouter();
-  const { address: walletAddress, isConnected } = useAccount();
+  const { address: walletAddress, isConnected, chainId: walletChainId } = useAccount();
+  const { switchChainAsync } = useSwitchChain();
+  const registryClient = usePublicClient({ chainId: REGISTRY_CHAIN.id });
   const { openConnectModal } = useConnectModal();
-  const { writeContract, data: txHash, isPending: txPending, error: txError } = useWriteContract();
-  const { isSuccess: txConfirmed } = useWaitForTransactionReceipt({ hash: txHash });
+  const { writeContractAsync, data: txHash, isPending: txPending, error: txError } = useWriteContract();
+  const { isSuccess: txConfirmed } = useWaitForTransactionReceipt({ hash: txHash, chainId: REGISTRY_CHAIN.id });
 
   const [name, setName] = useState('');
   const [payout, setPayout] = useState('');
@@ -78,7 +81,17 @@ export default function ContributePage() {
     if (!isConnected) { openConnectModal?.(); return; }
     setChainStep('sending');
     try {
-      writeContract({
+      // Never send the stake on whatever network the wallet happens to be on: on a chain where the
+      // registry isn't deployed, the address has no code and the coins would be lost.
+      if (walletChainId !== REGISTRY_CHAIN.id) await switchChainAsync({ chainId: REGISTRY_CHAIN.id });
+      const code = await registryClient?.getCode({ address: CONTRACT_ADDRESS });
+      if (!code || code === '0x') {
+        setError(`The registry isn't deployed on ${REGISTRY_CHAIN.name} yet. Nothing was sent.`);
+        setChainStep('idle');
+        return;
+      }
+      await writeContractAsync({
+        chainId: REGISTRY_CHAIN.id,
         address: CONTRACT_ADDRESS,
         abi: CONTRACT_ABI,
         functionName: 'registerNode',
@@ -90,7 +103,7 @@ export default function ContributePage() {
           '',           // ollamaUrl set by agent on first heartbeat
           '3.0.0',
         ],
-        value: parseEther('0.01'),
+        value: parseEther(MIN_STAKE),
       });
       setChainStep('confirming');
     } catch {
@@ -203,13 +216,13 @@ python3 ghostboy-agent.py --token ${agentToken} --api ${apiBase()}`}
             </div>
 
             <p className="text-ghost-muted font-mono text-xs mb-4 leading-relaxed">
-              Stake <strong className="text-ghost-cyan">0.01 ETH on Sepolia</strong> to add your node to the{' '}
-              <a href="https://sepolia.etherscan.io/address/0x54b8c1c669bceb0574d0622b2cf4c18e6efb15b8"
+              Stake <strong className="text-ghost-cyan">{MIN_STAKE} {STAKE_SYMBOL} on {REGISTRY_CHAIN.name}</strong> to add your node to the{' '}
+              <a href={explorerAddress(CONTRACT_ADDRESS)}
                 target="_blank" rel="noopener noreferrer"
                 className="text-ghost-purple hover:text-ghost-cyan underline underline-offset-2">
                 ComputeRegistry contract
               </a>.
-              On-chain nodes are prioritised for job routing and earn ETH directly from job settlements.
+              On-chain nodes are prioritised for job routing and earn {STAKE_SYMBOL} directly from job settlements.
               Your private key never leaves your wallet — the transaction is signed locally by MetaMask.
             </p>
 
@@ -217,10 +230,10 @@ python3 ghostboy-agent.py --token ${agentToken} --api ${apiBase()}`}
               <div className="flex items-center gap-3 p-3 bg-ghost-green/10 border border-ghost-green/30 rounded-lg">
                 <CheckCircle size={16} className="text-ghost-green shrink-0" />
                 <div>
-                  <div className="text-ghost-green font-mono text-sm font-bold">Registered on Sepolia</div>
+                  <div className="text-ghost-green font-mono text-sm font-bold">Registered on {REGISTRY_CHAIN.name}</div>
                   {txHash && (
                     <a
-                      href={`https://sepolia.etherscan.io/tx/${txHash}`}
+                      href={explorerTx(txHash)}
                       target="_blank" rel="noopener noreferrer"
                       className="text-ghost-muted font-mono text-xs hover:text-ghost-cyan"
                     >
@@ -246,7 +259,7 @@ python3 ghostboy-agent.py --token ${agentToken} --api ${apiBase()}`}
                       onClick={registerOnChain}
                       loading={txPending || chainStep === 'confirming'}
                     >
-                      {chainStep === 'confirming' ? 'Confirming…' : 'Stake 0.01 ETH & Register'}
+                      {chainStep === 'confirming' ? 'Confirming…' : `Stake ${MIN_STAKE} ${STAKE_SYMBOL} & Register`}
                     </Button>
                   </div>
                 )}
@@ -254,7 +267,7 @@ python3 ghostboy-agent.py --token ${agentToken} --api ${apiBase()}`}
                   <p className="text-ghost-red font-mono text-xs">{txError.message?.slice(0, 120)}</p>
                 )}
                 <p className="text-ghost-muted/60 font-mono text-xs">
-                  Network: Sepolia testnet · Contract: 0x54b8…B15B8 · Min stake: 0.01 ETH
+                  Network: {REGISTRY_CHAIN.name} · Contract: {CONTRACT_ADDRESS.slice(0, 6)}…{CONTRACT_ADDRESS.slice(-5)} · Min stake: {MIN_STAKE} {STAKE_SYMBOL}
                 </p>
               </div>
             )}
@@ -267,7 +280,7 @@ python3 ghostboy-agent.py --token ${agentToken} --api ${apiBase()}`}
               <li>• Runs a benchmark test and submits your hardware score to the network</li>
               <li>• Sends a heartbeat every 60 s — your node appears on the <a href="/network" className="text-ghost-cyan hover:underline">network page</a></li>
               <li>• Chat requests route to your node when you're the best fit (VRAM, benchmark, load)</li>
-              <li>• On-chain nodes earn ETH per job · Off-chain nodes earn token credits</li>
+              <li>• On-chain nodes earn {STAKE_SYMBOL} per job · Off-chain nodes earn token credits</li>
             </ul>
           </GlowCard>
         </div>
