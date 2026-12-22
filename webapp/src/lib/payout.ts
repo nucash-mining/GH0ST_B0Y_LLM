@@ -26,6 +26,7 @@ import { prisma } from './prisma';
 import { CREDITS_PER_USD, PROVIDER_SHARE } from './billing';
 import { COMPONENTS, scarcityFor, splitPool, type Allocation, type ComponentId } from './hardware-pricing';
 import { getMarketSnapshot } from './market';
+import { recordEpoch } from './genesis-ledger';
 
 export const EPOCH_MS = Math.max(1, Number(process.env.PAYOUT_EPOCH_MINUTES ?? 60)) * 60_000;
 export const WORK_SHARE = Math.min(1, Math.max(0, Number(process.env.PAYOUT_WORK_SHARE ?? 0.5)));
@@ -178,5 +179,7 @@ export async function settleEpoch(epochStart: Date): Promise<EpochResult | null>
     if ((err as { code?: string })?.code === 'P2002') return null;   // another instance settled it
     throw err;
   }
+  // Settled exactly once (the PayoutEpoch row is the lock) → record it on the resource chains.
+  if (weights.length) recordEpoch({ epochStart, poolUsd, pools, supplySec, perNode: weights.map(x => ({ nodeId: x.nodeId, sec: x.w })) });
   return { epochStart, revenueUsd, poolUsd, paidUsd, payouts };
 }

@@ -41,6 +41,24 @@ async function fetchGenesisChains(): Promise<{
   }
 }
 
+type ChainDetail = { recent_blocks?: { index: number; action: string; timestamp: string }[] };
+
+/** Last REAL block per chain (genesis/fork blocks don't count as activity). */
+async function fetchLastActivity(key: string): Promise<{ at: string; action: string } | null> {
+  try {
+    const res = await fetch(`${GENESIS_API_URL}/chains/${key}`, { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+    if (!res.ok) return null;
+    const d = await res.json() as ChainDetail;
+    const b = (d.recent_blocks ?? []).find(x => x.action !== 'genesis' && x.action !== 'fork');
+    return b ? { at: b.timestamp, action: b.action } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A chain is "recording" only if it has written a real block recently. */
+const ACTIVE_WINDOW_MS = Number(process.env.CHAIN_ACTIVE_WINDOW_HOURS ?? 24) * 3600_000;
+
 export async function GET() {
   const [genesis, ollamaRunning, models] = await Promise.all([
     fetchGenesisChains(),
@@ -48,11 +66,21 @@ export async function GET() {
     listModels(),
   ]);
 
+  const activity = genesis
+    ? Object.fromEntries(await Promise.all(CHAINS.map(async c => [c.key, await fetchLastActivity(c.key)] as const)))
+    : {} as Record<string, { at: string; action: string } | null>;
+
   const chains = CHAINS.map(({ key, ...chain }) => {
     const live = genesis?.chains[key];
+    const last = activity[key] ?? null;
+    const recent = !!last && Date.now() - Date.parse(last.at) < ACTIVE_WINDOW_MS;
     return {
       ...chain,
-      status: live ? 'online' : 'offline',
+      // online = service reachable AND this chain wrote a real block recently;
+      // idle = reachable but nothing recorded lately (was wrongly shown as "online").
+      status: !live ? 'offline' : recent ? 'online' : 'idle',
+      lastBlockAt: last?.at ?? null,
+      lastAction: last?.action ?? null,
       blockHeight: live?.height ?? null,
       latestHash: live?.latest_hash ?? null,
       totalStake: live?.total_stake ?? null,

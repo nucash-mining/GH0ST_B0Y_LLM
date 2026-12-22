@@ -40,7 +40,7 @@ export async function POST(
   });
 
   if (!failed && tokensUsed > 0) {
-    await chargeUsage({ userId: job.userId, model: job.model, inputTokens, outputTokens, nodeId: node.id, private: job.private });
+    await chargeUsage({ userId: job.userId, model: job.model, inputTokens, outputTokens, nodeId: node.id, private: job.private, jobId: job.id, via: 'queue' });
   }
 
   return Response.json({ ok: true, tokensUsed });

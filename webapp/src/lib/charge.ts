@@ -1,6 +1,9 @@
 import { prisma } from './prisma';
 import { priceUsage, CREDITS_PER_USD, type Charge } from './billing';
 import { WORK_SHARE } from './payout';
+import { recordJob } from './genesis-ledger';
+import { nodeAllocation } from './market';
+import { randomUUID } from 'node:crypto';
 
 /**
  * Charge a user for one completed request and pay the node that served it.
@@ -16,6 +19,8 @@ export async function chargeUsage(opts: {
   outputTokens: number;
   nodeId: string | null;
   private?: boolean;
+  jobId?: string;              // queued job id; streamed requests get a fresh reference
+  via?: 'stream' | 'queue';
 }): Promise<Charge & { paidBy: string }> {
   const charge = priceUsage(opts.model, opts.inputTokens, opts.outputTokens);
 
@@ -76,6 +81,18 @@ export async function chargeUsage(opts: {
     }
     return paidBy;
   });
+
+  if (opts.nodeId) {
+    // Record on the 7 chains (fire-and-forget; never blocks billing).
+    const nodeId = opts.nodeId;
+    void prisma.node.findUnique({ where: { id: nodeId }, select: { allocation: true, vramGb: true, ramGb: true, storageGb: true } })
+      .then(n => recordJob({
+        jobId: opts.jobId ?? randomUUID(), nodeId, model: opts.model,
+        inputTokens: charge.inputTokens, outputTokens: charge.outputTokens,
+        onGpu: !!n && nodeAllocation(n).vram > 0, via: opts.via ?? 'stream',
+      }))
+      .catch(err => console.error('[genesis] job record:', err));
+  }
 
   return { ...charge, paidBy };
 }

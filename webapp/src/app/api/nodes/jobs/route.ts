@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { nodeAllocation } from '@/lib/market';
 import { allocationCanRun } from '@/lib/model-ladder';
+import { noteHostContact } from '@/lib/host-online';
 
 // Agent polls this to claim a pending job
 export async function GET(req: NextRequest) {
@@ -39,6 +40,7 @@ export async function GET(req: NextRequest) {
   }
 
   // Update heartbeat while we're here
+  noteHostContact(node);
   await prisma.node.update({
     where: { id: node.id },
     data: { lastHeartbeat: new Date(), status: 'active' },

@@ -7,7 +7,9 @@ interface Chain {
   name: string;
   type: string;
   proof: string;
-  status: 'online' | 'offline' | 'syncing';
+  status: 'online' | 'idle' | 'offline' | 'syncing';
+  lastBlockAt?: string | null;
+  lastAction?: string | null;
   blockHeight: number | null;
   totalStake?: number | null;
   latestHash?: string | null;
@@ -62,8 +64,8 @@ export function ChainStatus() {
                 <div className="text-ghost-muted text-xs">{chain.type}</div>
               </div>
               <span className={`w-2 h-2 rounded-full mt-1 ${
-                chain.status === 'online' ? 'bg-ghost-green animate-pulse' : 'bg-ghost-red'
-              }`} />
+                chain.status === 'online' ? 'bg-ghost-green animate-pulse' : chain.status === 'idle' ? 'bg-amber-400' : 'bg-ghost-red'
+              }`} title={chain.status === 'online' ? 'recording' : chain.status === 'idle' ? 'reachable, no recent blocks' : 'offline'} />
             </div>
             <div className="space-y-1 mt-3">
               <div className="flex justify-between text-xs font-mono">

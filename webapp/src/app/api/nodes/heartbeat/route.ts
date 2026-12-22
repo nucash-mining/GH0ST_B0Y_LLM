@@ -6,6 +6,7 @@ import { isDirectlyReachable, sanitizeModelList } from '@/lib/host-reach';
 import { nodeAllocation } from '@/lib/market';
 import { sanitizeAllocation } from '@/lib/hardware-pricing';
 import { recordUptime, maybeSettle } from '@/lib/payout';
+import { noteHostContact } from '@/lib/host-online';
 import { modelsForAllocation } from '@/lib/model-ladder';
 
 export async function POST(req: NextRequest) {
@@ -58,6 +59,7 @@ export async function POST(req: NextRequest) {
     : (reported ?? node.modelsLoaded);
 
   const now = new Date();
+  noteHostContact(node);   // first contact after being offline → host_online blocks
   const updated = await prisma.node.update({
     where: { id: node.id },
     data: {

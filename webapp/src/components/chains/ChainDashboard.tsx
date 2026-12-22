@@ -6,7 +6,9 @@ interface Chain {
   name: string;
   type: string;
   proof: string;
-  status: 'online' | 'offline' | 'syncing';
+  status: 'online' | 'idle' | 'offline' | 'syncing';
+  lastBlockAt?: string | null;
+  lastAction?: string | null;
   blockHeight: number | null;
   totalStake?: number | null;
   latestHash?: string | null;
@@ -115,10 +117,14 @@ function ChainCard({ chain, accent }: { chain: Chain; accent: string }) {
             className="rounded-full"
             style={{
               width: 7, height: 7,
-              backgroundColor: chain.status === 'online' ? '#00ff88' : '#ff3366',
+              backgroundColor: chain.status === 'online' ? '#00ff88' : chain.status === 'idle' ? '#ffb020' : '#ff3366',
               boxShadow: chain.status === 'online' ? '0 0 6px #00ff88' : 'none',
             }}
+            title={chain.status === 'idle' ? 'Reachable, but no blocks recorded recently' : chain.status}
           />
+          <span className="font-mono" style={{ fontSize: 9, color: chain.status === 'online' ? '#00ff88' : chain.status === 'idle' ? '#ffb020' : '#ff3366' }}>
+            {chain.status === 'online' ? 'recording' : chain.status}
+          </span>
         </div>
       </div>
 
