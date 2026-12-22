@@ -1,6 +1,8 @@
 'use client';
 import { Suspense, useState } from 'react';
 import { signIn } from '@/lib/client-session';
+
+const EMAIL_LOGIN = process.env.NEXT_PUBLIC_ALLOW_EMAIL_LOGIN === 'true';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAccount, useSignMessage } from 'wagmi';
 import { ConnectButton } from '@rainbow-me/rainbowkit';
@@ -87,13 +89,15 @@ function SignInContent() {
           )}
         </GlowCard>
 
+        {/* Email sign-in has no address verification, so it's hidden unless the oracle enables it
+            (ALLOW_EMAIL_LOGIN=true there, NEXT_PUBLIC_ALLOW_EMAIL_LOGIN=true here). */}
+        {EMAIL_LOGIN && (<>
         <div className="flex items-center gap-3">
           <div className="flex-1 h-px bg-ghost-border" />
           <span className="text-ghost-muted text-xs font-mono">or</span>
           <div className="flex-1 h-px bg-ghost-border" />
         </div>
 
-        {/* Email sign-in */}
         <GlowCard glow="cyan">
           <p className="text-ghost-muted text-xs font-mono mb-4">EMAIL</p>
           <form onSubmit={signInWithEmail} className="space-y-3">
@@ -114,6 +118,7 @@ function SignInContent() {
             </Button>
           </form>
         </GlowCard>
+        </>)}
 
         <p className="text-center text-ghost-muted text-xs font-mono">
           New accounts receive 10,000 free tokens
