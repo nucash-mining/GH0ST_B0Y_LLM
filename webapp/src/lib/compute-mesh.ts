@@ -17,6 +17,7 @@ import { LADDER, LADDER_BY_ID, allocationCanRun, modelVramGb } from './model-lad
  *   In Ollama-only mode, the cluster falls back to the single best node.
  */
 
+import { mayServe } from './model-audit';
 import { prisma } from './prisma';
 import { isDirectlyReachable } from './host-reach';
 
@@ -127,8 +128,11 @@ export async function getLiveNodes(model?: string): Promise<LiveNode[]> {
 
   // Only nodes whose operator SHARES enough to run it smoothly — on GPU, or CPU-only for
   // small models (allocation, capped at detected hardware).
-  return rows
-    .filter(n => !model || allocationCanRun(nodeAllocation(n), model))
+  const fit = rows.filter(n => !model || allocationCanRun(nodeAllocation(n), model));
+  // Network jobs only go to models the node passed an audit for (lib/model-audit.ts).
+  const allowed = model ? await Promise.all(fit.map(n => mayServe(n.id, model))) : fit.map(() => true);
+  return fit
+    .filter((_, i) => allowed[i])
     .map(({ ramGb: _r, storageGb: _s, allocation: _a, ...n }) => n) as LiveNode[];
 }
 

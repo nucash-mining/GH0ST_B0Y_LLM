@@ -7,6 +7,8 @@ import { nodeAllocation } from '@/lib/market';
 import { sanitizeAllocation } from '@/lib/hardware-pricing';
 import { recordUptime, maybeSettle } from '@/lib/payout';
 import { noteHostContact } from '@/lib/host-online';
+import { servableModels } from '@/lib/network-power';
+import { maybeAudit } from '@/lib/model-audit';
 import { modelsForAllocation } from '@/lib/model-ladder';
 
 export async function POST(req: NextRequest) {
@@ -81,7 +83,9 @@ export async function POST(req: NextRequest) {
   });
 
   // Hardware kept online this epoch → availability pay (credited to the allocation in force now).
-  await recordUptime(node.id, node.lastHeartbeat, now, nodeAllocation(updated)).catch(err => console.error('[uptime]', err));
+  const serving = (await servableModels(updated).catch(() => [])).length > 0;
+  await recordUptime(node.id, node.lastHeartbeat, now, nodeAllocation(updated), serving).catch(err => console.error('[uptime]', err));
+  maybeAudit();
   void maybeSettle();
 
   // Return peer list so the agent knows who else is online

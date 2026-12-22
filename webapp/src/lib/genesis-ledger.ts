@@ -15,7 +15,7 @@
  * Writes are fire-and-forget with a short timeout: the ledger must never slow down or
  * break billing, routing or payouts. Disable with GENESIS_LEDGER=off.
  */
-import { createHash } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, sign, type KeyObject } from 'node:crypto';
 import { COMPONENT_BY_ID, type Allocation, type ComponentId } from './hardware-pricing';
 
 const GENESIS_API_URL = (process.env.GENESIS_API_URL ?? 'http://127.0.0.1:8000').replace(/\/$/, '');
@@ -33,6 +33,38 @@ export const CHAIN_FOR: Record<ComponentId, GenesisChain> = {
   bandwidth: 'network',
 };
 
+// ── Signing ──────────────────────────────────────────────────────────────────
+// Every record is signed with the oracle's Ed25519 key (GENESIS_ORACLE_SIGNING_KEY, base64
+// PKCS#8). Genesis nodes holding the public key reject oracle-type records without a valid
+// signature (genesis/chains/oracle_sig.py), so no one else can write records that look
+// like the oracle's, on this node or through P2P.
+let signer: { key: KeyObject; keyId: string; publicKey: string } | null | undefined;
+
+function getSigner() {
+  if (signer !== undefined) return signer;
+  const raw = process.env.GENESIS_ORACLE_SIGNING_KEY?.trim();
+  if (!raw) { signer = null; return signer; }
+  const key = createPrivateKey({ key: Buffer.from(raw, 'base64'), format: 'der', type: 'pkcs8' });
+  // Raw 32-byte public key = last 32 bytes of the SPKI DER encoding.
+  const pub = createPublicKey(key).export({ format: 'der', type: 'spki' }).subarray(-32);
+  signer = { key, keyId: createHash('sha256').update(pub).digest('hex').slice(0, 16), publicKey: pub.toString('base64') };
+  return signer;
+}
+
+/** The oracle's public signing key, for /api/genesis/pubkey. */
+export function oraclePublicKey(): { alg: 'ed25519'; keyId: string; publicKey: string } | null {
+  const s = getSigner();
+  return s ? { alg: 'ed25519', keyId: s.keyId, publicKey: s.publicKey } : null;
+}
+
+function signRecord(chain: GenesisChain, action: string, payload: Record<string, unknown>) {
+  const s = getSigner();
+  if (!s) return payload;
+  const body = JSON.stringify({ chain, action, ts: new Date().toISOString(), payload });
+  const signature = sign(null, Buffer.from(body, 'utf8'), s.key).toString('base64');
+  return { ...payload, sig: { alg: 'ed25519', key: s.keyId, body, signature } };
+}
+
 export function jobRef(id: string): string {
   return createHash('sha256').update(`${SALT}:job:${id}`).digest('hex').slice(0, 24);
 }
@@ -44,7 +76,7 @@ export async function recordBlock(chain: GenesisChain, action: string, payload: 
     const res = await fetch(`${GENESIS_API_URL}/chains/${chain}/mine`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, payload: { source: 'ghostboy-oracle', ...payload }, difficulty: 1 }),
+      body: JSON.stringify({ action, payload: signRecord(chain, action, { source: 'ghostboy-oracle', ...payload }), difficulty: 1 }),
       signal: AbortSignal.timeout(15_000),
     });
     if (!res.ok) {

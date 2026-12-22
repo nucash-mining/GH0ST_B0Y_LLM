@@ -210,6 +210,7 @@ model NodeUptime {
   ramSec       Float    @default(0)
   storageSec   Float    @default(0)
   bandwidthSec Float    @default(0)
+  servingSec   Float    @default(0)   // seconds the node could serve a model it passed an audit for
   updatedAt    DateTime @updatedAt
 
   @@unique([nodeId, epochStart])
@@ -238,6 +239,8 @@ model InferenceJob {
   tokensUsed  Int?
   private     Boolean   @default(false)  // content wiped once delivered
   targetNodeId String?                   // own-node-only routing
+  options     Json?                     // Ollama decoding options (temperature, seed, top_k, top_p, num_predict)
+  audit       Boolean   @default(false) // hidden model-verification probe: never billed or paid
   createdAt   DateTime  @default(now())
   claimedAt   DateTime?
   completedAt DateTime?
@@ -251,4 +254,35 @@ model NodeApplication {
   status        String   @default("pending")  // pending | approved | denied
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
+}
+
+/// One verification run: probes sent to a node for a model, scored against the oracle's reference copy.
+model ModelAudit {
+  id         String    @id @default(cuid())
+  nodeId     String
+  model      String
+  status     String    @default("running") // running | passed | failed | expired
+  probes     Json      // [{ jobId, expect }]
+  agreed     Int?
+  total      Int
+  score      Float?
+  createdAt  DateTime  @default(now())
+  finishedAt DateTime?
+
+  @@index([nodeId, model, createdAt])
+  @@index([status])
+}
+
+/// Latest verification result for each node + model.
+model NodeModelVerification {
+  id         String   @id @default(cuid())
+  nodeId     String
+  model      String
+  status     String   // verified | failed
+  score      Float
+  checkedAt  DateTime
+  failStreak Int      @default(0)
+
+  @@unique([nodeId, model])
+  @@index([nodeId])
 }

@@ -39,7 +39,8 @@ export async function POST(
     },
   });
 
-  if (!failed && tokensUsed > 0) {
+  // Audit probes: scored by lib/model-audit.ts; never billed, paid or recorded on-chain.
+  if (!failed && tokensUsed > 0 && !job.audit) {
     await chargeUsage({ userId: job.userId, model: job.model, inputTokens, outputTokens, nodeId: node.id, private: job.private, jobId: job.id, via: 'queue' });
   }
 

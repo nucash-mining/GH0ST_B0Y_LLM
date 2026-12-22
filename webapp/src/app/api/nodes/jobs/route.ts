@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma';
 import { nodeAllocation } from '@/lib/market';
 import { allocationCanRun } from '@/lib/model-ladder';
 import { noteHostContact } from '@/lib/host-online';
+import { mayServe, maybeAudit } from '@/lib/model-audit';
 
 // Agent polls this to claim a pending job
 export async function GET(req: NextRequest) {
@@ -29,8 +30,12 @@ export async function GET(req: NextRequest) {
       select: { id: true, model: true, targetNodeId: true },
       take: 20,
     });
-    // A job pinned to this node (own-node mode) is taken even if over the shared limit.
-    const pick = candidates.find(c => c.targetNodeId === node.id || fits(c.model));
+    // A job pinned to this node (own-node mode, or an audit probe) is taken even if over
+    // the shared limit. Network jobs only go to models this node passed an audit for.
+    let pick: (typeof candidates)[number] | undefined;
+    for (const c of candidates) {
+      if (c.targetNodeId === node.id || (fits(c.model) && await mayServe(node.id, c.model))) { pick = c; break; }
+    }
     if (!pick) break;
     const claimed = await prisma.inferenceJob.updateMany({
       where: { id: pick.id, status: 'pending' },
@@ -46,5 +51,8 @@ export async function GET(req: NextRequest) {
     data: { lastHeartbeat: new Date(), status: 'active' },
   });
 
-  return Response.json({ job: job ?? null });
+  maybeAudit();
+  // Only what the agent needs. In particular, audit probes must look like any other job.
+  const out = job ? { id: job.id, model: job.model, messages: job.messages, options: job.options ?? undefined } : null;
+  return Response.json({ job: out });
 }

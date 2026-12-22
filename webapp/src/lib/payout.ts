@@ -28,6 +28,7 @@ import { COMPONENTS, scarcityFor, splitPool, type Allocation, type ComponentId }
 import { getMarketSnapshot } from './market';
 import { recordEpoch } from './genesis-ledger';
 import { getPowerOfNodes } from './network-power';
+import { AUDIT_ENFORCE } from './model-audit';
 
 export const EPOCH_MS = Math.max(1, Number(process.env.PAYOUT_EPOCH_MINUTES ?? 60)) * 60_000;
 export const WORK_SHARE = Math.min(1, Math.max(0, Number(process.env.PAYOUT_WORK_SHARE ?? 0.5)));
@@ -45,7 +46,7 @@ export function epochOf(t: Date | number): Date {
 }
 
 /** Credit the time since the node's previous heartbeat to its current allocation. */
-export async function recordUptime(nodeId: string, previousHeartbeat: Date | null, now: Date, alloc: Allocation) {
+export async function recordUptime(nodeId: string, previousHeartbeat: Date | null, now: Date, alloc: Allocation, serving = false) {
   if (!previousHeartbeat) return;
   const dt = Math.min(MAX_GAP_S, (now.getTime() - previousHeartbeat.getTime()) / 1000);
   if (!(dt > 0)) return;
@@ -53,9 +54,10 @@ export async function recordUptime(nodeId: string, previousHeartbeat: Date | nul
   const epochStart = epochOf(now);
   await prisma.nodeUptime.upsert({
     where: { nodeId_epochStart: { nodeId, epochStart } },
-    create: { nodeId, epochStart, seconds: dt, ...inc },
+    create: { nodeId, epochStart, seconds: dt, servingSec: serving ? dt : 0, ...inc },
     update: {
       seconds: { increment: dt },
+      ...(serving ? { servingSec: { increment: dt } } : {}),
       ...Object.fromEntries(Object.entries(inc).map(([k, v]) => [k, { increment: v }])),
     },
   });
@@ -123,7 +125,7 @@ export async function settleEpoch(epochStart: Date): Promise<EpochResult | null>
     }),
     prisma.inferenceJob.groupBy({
       by: ['nodeId', 'status'],
-      where: { nodeId: { in: nodeIds }, status: { in: ['completed', 'failed'] }, completedAt: { gte: since, lt: end } },
+      where: { nodeId: { in: nodeIds }, audit: false, status: { in: ['completed', 'failed'] }, completedAt: { gte: since, lt: end } },
       _count: true,
     }),
   ]);
@@ -137,7 +139,9 @@ export async function settleEpoch(epochStart: Date): Promise<EpochResult | null>
   // Weighted component-seconds per node, and the network's supply over the epoch.
   const epochSec = EPOCH_MS / 1000;
   const weights = uptime.map(u => {
-    const r = hasWorked.has(u.nodeId) ? reliability(u.nodeId) : 0;
+    // With audits enforced, only time spent able to serve an audited model earns the pool.
+    const serving = !AUDIT_ENFORCE || u.servingSec > 0;
+    const r = serving && hasWorked.has(u.nodeId) ? reliability(u.nodeId) * (AUDIT_ENFORCE && u.seconds > 0 ? Math.min(1, u.servingSec / u.seconds) : 1) : 0;
     return { nodeId: u.nodeId, w: Object.fromEntries(COMPONENTS.map(c => [c.id, u[SEC_FIELD[c.id]] * r])) as Record<ComponentId, number> };
   });
   const supplySec = Object.fromEntries(COMPONENTS.map(c => [c.id, weights.reduce((s, x) => s + x.w[c.id], 0)])) as Record<ComponentId, number>;
@@ -184,7 +188,12 @@ export async function settleEpoch(epochStart: Date): Promise<EpochResult | null>
   // but only if the hosts online that hour could actually run the LLM.
   if (weights.length) {
     const perNode = weights.map(x => ({ nodeId: x.nodeId, sec: x.w }));
-    void getPowerOfNodes(nodeIds)
+    // Powered that hour = some node spent time able to serve an audited model (recorded as it
+    // happened), not judged from today's settings.
+    const powerThen = AUDIT_ENFORCE
+      ? Promise.resolve({ powered: uptime.some(u => u.servingSec > 0) })
+      : getPowerOfNodes(nodeIds);
+    void powerThen
       .then(power => {
         if (power.powered) recordEpoch({ epochStart, poolUsd, pools, supplySec, perNode });
         else console.log(`[genesis] epoch ${epochStart.toISOString()} not recorded: hosts online could not run the LLM`);

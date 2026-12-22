@@ -1,3 +1,4 @@
+import { mayServe } from './model-audit';
 import { prisma } from './prisma';
 import { nodeAllocation } from './market';
 import { LADDER, fitOn, type LadderModel } from './model-ladder';
@@ -63,6 +64,12 @@ export async function getNetworkModels(): Promise<NetworkModels> {
   const { nodes, busy } = await liveNodes();
 
   const allocs = nodes.map(n => ({ n, a: nodeAllocation(n) }));
+  // A loaded model only counts once the node passed an audit for it (lib/model-audit.ts).
+  const serveOk = new Set<string>();
+  await Promise.all(allocs.flatMap(({ n }) => LADDER.filter(m => hasModel(n, m.id)).map(async m => {
+    const tag = n.modelsLoaded.find(x => x === m.id || x === `${m.id}:latest` || x.startsWith(`${m.id}-`)) ?? m.id;
+    if (await mayServe(n.id, tag)) serveOk.add(`${n.id}|${m.id}`);
+  })));
   const poolVram = allocs.filter(x => x.n.peerUrl).reduce((s, x) => s + x.a.vram, 0);
 
   const models: ModelAvailability[] = LADDER.map(m => {
@@ -72,7 +79,7 @@ export async function getNetworkModels(): Promise<NetworkModels> {
       const fit = fitOn(m, { vramGb: a.vram, ramGb: a.ram, threads: a.cpu });
       if (!fit) continue;
       nodesFit++;
-      if (hasModel(n, m.id)) {
+      if (hasModel(n, m.id) && serveOk.has(`${n.id}|${m.id}`)) {
         nodesReady++;
         if (!busy.has(n.id)) nodesIdle++;
         best = Math.max(best ?? 0, fit.tokensPerSec);

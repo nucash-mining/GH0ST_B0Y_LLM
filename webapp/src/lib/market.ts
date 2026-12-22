@@ -48,10 +48,10 @@ export async function getMarketSnapshot(): Promise<MarketSnapshot> {
       where: { approved: true },
       select: { id: true, allocation: true, vramGb: true, ramGb: true, storageGb: true, lastHeartbeat: true },
     }),
-    prisma.inferenceJob.findMany({ where: { status: 'processing' }, select: { nodeId: true, model: true } }),
-    prisma.inferenceJob.findMany({ where: { status: 'pending' }, select: { model: true } }),
+    prisma.inferenceJob.findMany({ where: { status: 'processing', audit: false }, select: { nodeId: true, model: true } }),
+    prisma.inferenceJob.findMany({ where: { status: 'pending', audit: false }, select: { model: true } }),
     prisma.inferenceJob.findMany({
-      where: { status: 'completed', completedAt: { gte: since }, claimedAt: { not: null } },
+      where: { status: 'completed', audit: false, completedAt: { gte: since }, claimedAt: { not: null } },
       select: { model: true, claimedAt: true, completedAt: true },
     }),
     prisma.usageLog.aggregate({ where: { createdAt: { gte: since } }, _sum: { tokensUsed: true, costUsd: true } }),

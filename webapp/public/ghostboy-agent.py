@@ -25,7 +25,8 @@ import urllib.error
 from datetime import datetime
 
 API_BASE = os.environ.get("GHOSTBOY_API", "https://llm-api.wattxchange.app").rstrip("/")  # override with --api
-AGENT_UA = "GH0ST_B0Y-node-agent/1.1 (+https://llm-api.wattxchange.app)"
+AGENT_VERSION = "1.2"
+AGENT_UA = f"GH0ST_B0Y-node-agent/{AGENT_VERSION} (+https://llm-api.wattxchange.app)"
 OLLAMA_BASE = "http://localhost:11434"
 POLL_INTERVAL = 5      # seconds between job polls
 HEARTBEAT_INTERVAL = 60
@@ -269,12 +270,34 @@ def pull_model(model):
     subprocess.run(["ollama", "pull", model], check=False, env=ollama_env())
 
 
-def run_inference(messages, model):
+# Decoding settings a job may set. Only randomness and length: a job can never change
+# threads, context size, GPU use or anything else about how this machine runs Ollama.
+JOB_OPTION_KEYS = {"temperature": float, "seed": int, "top_k": int, "top_p": float, "num_predict": int}
+
+
+def job_options(raw):
+    out = {}
+    if isinstance(raw, dict):
+        for k, typ in JOB_OPTION_KEYS.items():
+            if k in raw:
+                try:
+                    out[k] = typ(raw[k])
+                except (TypeError, ValueError):
+                    pass
+    if "num_predict" in out:
+        out["num_predict"] = max(1, min(out["num_predict"], 4096))
+    return out
+
+
+def run_inference(messages, model, options=None):
     body = {"model": model, "messages": messages, "stream": False}
+    opts = job_options(options)
     # Respect the operator's CPU allocation (threads Ollama may use for this request).
     cpu_threads = int(state.allocation.get("cpu") or 0)
     if cpu_threads > 0:
-        body["options"] = {"num_thread": cpu_threads}
+        opts["num_thread"] = cpu_threads
+    if opts:
+        body["options"] = opts
     payload = json.dumps(body).encode()
     req = urllib.request.Request(
         f"{OLLAMA_BASE}/api/chat",
@@ -448,7 +471,7 @@ def heartbeat_loop(token, gpu_model, cpu_model, vram_gb, ram_gb, storage_gb=None
         beat = {
             "ollamaUrl": OLLAMA_BASE,
             "models": models,
-            "agentVersion": "1.1",
+            "agentVersion": AGENT_VERSION,
             "gpuModel": gpu_model,
             "cpuModel": cpu_model,
             "vramGb": vram_gb,
@@ -504,7 +527,7 @@ def job_loop(token):
             state.log(f"Job {job_id[:8]}… model={model}", "cyan")
 
             try:
-                result = run_inference(messages, model)
+                result = run_inference(messages, model, job.get("options"))
                 tokens = len(result.split()) * 2  # rough estimate
 
                 api("POST", f"/api/nodes/jobs/{job_id}", {"result": result}, token=token)
