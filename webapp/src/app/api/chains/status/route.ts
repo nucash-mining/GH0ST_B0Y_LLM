@@ -1,3 +1,4 @@
+import { getNetworkPower } from '@/lib/network-power';
 import { isOllamaRunning, listModels } from '@/lib/ollama';
 
 export const dynamic = 'force-dynamic';
@@ -88,8 +89,14 @@ export async function GET() {
     };
   });
 
+  const power = await getNetworkPower().catch(() => null);
+
   return Response.json({
     chains,
+    // Chains only grow while some online host can run the LLM (see lib/network-power.ts).
+    networkPowered: power?.powered ?? null,
+    servingHosts: power?.servingNodeIds.length ?? 0,
+    servableModels: power?.models ?? [],
     chainsOnline: !!genesis,
     genesisVerified: genesis?.verified ?? false,
     ollamaRunning,
