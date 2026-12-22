@@ -18,6 +18,7 @@ import { LADDER, LADDER_BY_ID, allocationCanRun, modelVramGb } from './model-lad
  */
 
 import { prisma } from './prisma';
+import { isDirectlyReachable } from './host-reach';
 
 // ── Model VRAM requirements (GB) ──────────────────────────────────────────────
 
@@ -160,6 +161,7 @@ export async function getAllLiveNodes(): Promise<LiveNode[]> {
 
 export type ComputeResolution =
   | { type: 'single';   nodeId: string; url: string; model: string }
+  | { type: 'node-queue'; nodeId: string; model: string } // host not reachable from the oracle: it pulls the job
   | { type: 'cluster';  clusterId: string; primaryNodeId: string; url: string; model: string; rpcUrls: string[] }
   | { type: 'queued';   model: string }
   | { type: 'fallback'; url: string; model: string }; // env OLLAMA_URL
@@ -180,7 +182,7 @@ export async function resolveCompute(
     // Prefer on-chain registered nodes
     const onChain = fit.filter(n => n.chainRegistered);
     const best = onChain.length > 0 ? onChain[0] : fit[0];
-    return { type: 'single', nodeId: best.id, url: best.ollamaUrl, model };
+    return hostRoute(best, model);
   }
 
   // 2. Try cluster: combine nodes with enough total VRAM
@@ -193,7 +195,7 @@ export async function resolveCompute(
     const fbNodes = await getLiveNodes(fallbackModel);
     if (fbNodes.length > 0) {
       const best = fbNodes.find(n => n.chainRegistered) ?? fbNodes[0];
-      return { type: 'single', nodeId: best.id, url: best.ollamaUrl, model: fallbackModel };
+      return hostRoute(best, fallbackModel);
     }
   }
 
@@ -206,6 +208,13 @@ export async function resolveCompute(
   return { type: 'queued', model };
 }
 
+/** Stream directly only from public addresses; otherwise the host pulls the job. */
+function hostRoute(node: LiveNode, model: string): ComputeResolution {
+  return isDirectlyReachable(node.ollamaUrl)
+    ? { type: 'single', nodeId: node.id, url: node.ollamaUrl, model }
+    : { type: 'node-queue', nodeId: node.id, model };
+}
+
 // ── Cluster building ──────────────────────────────────────────────────────────
 
 async function buildCluster(
@@ -213,8 +222,13 @@ async function buildCluster(
   neededVram: number,
   jobId?: string,
 ): Promise<Extract<ComputeResolution, { type: 'cluster' }> | null> {
-  const all = await getAllLiveNodes();
-  if (all.length === 0) return null;
+  // Multi-node splitting needs llama.cpp RPC workers on every host, which the agent
+  // does not run yet. Without them the "primary" would be asked for a model it has
+  // not loaded (Ollama then fails or starts a huge download). Off unless explicitly
+  // enabled for hosts that advertise an RPC endpoint (peerUrl).
+  if (process.env.NODE_RPC_CLUSTER !== '1') return null;
+  const all = (await getAllLiveNodes()).filter(n => !!n.peerUrl && isDirectlyReachable(n.ollamaUrl));
+  if (all.length < 2) return null;
 
   // Greedy: pick nodes until combined VRAM >= needed
   let accumulated = 0;

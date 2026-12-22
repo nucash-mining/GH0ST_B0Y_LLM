@@ -24,7 +24,8 @@ import urllib.request
 import urllib.error
 from datetime import datetime
 
-API_BASE = os.environ.get("GHOSTBOY_API", "https://ghost-boy-llm.vercel.app").rstrip("/")  # override with --api
+API_BASE = os.environ.get("GHOSTBOY_API", "https://llm-api.wattxchange.app").rstrip("/")  # override with --api
+AGENT_UA = "GH0ST_B0Y-node-agent/1.1 (+https://llm-api.wattxchange.app)"
 OLLAMA_BASE = "http://localhost:11434"
 POLL_INTERVAL = 5      # seconds between job polls
 HEARTBEAT_INTERVAL = 60
@@ -291,7 +292,9 @@ def run_inference(messages, model):
 def api(method, path, data=None, token=None):
     url = f"{API_BASE}{path}"
     payload = json.dumps(data).encode() if data else None
-    headers = {"Content-Type": "application/json"}
+    # Cloudflare's browser-integrity check (error 1010) rejects urllib's default
+    # "Python-urllib/x.y" user agent, so every agent would be locked out.
+    headers = {"Content-Type": "application/json", "User-Agent": AGENT_UA}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, data=payload, headers=headers, method=method)
@@ -444,6 +447,8 @@ def heartbeat_loop(token, gpu_model, cpu_model, vram_gb, ram_gb, storage_gb=None
         models = get_loaded_models()
         beat = {
             "ollamaUrl": OLLAMA_BASE,
+            "models": models,
+            "agentVersion": "1.1",
             "gpuModel": gpu_model,
             "cpuModel": cpu_model,
             "vramGb": vram_gb,

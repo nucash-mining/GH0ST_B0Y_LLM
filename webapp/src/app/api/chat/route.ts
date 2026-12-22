@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 import { streamChat } from '@/lib/ollama';
 import { prisma } from '@/lib/prisma';
 import { resolveOllamaUrl } from '@/lib/node-router';
+import { isDirectlyReachable } from '@/lib/host-reach';
 import { resolveModelName } from '@/lib/model-availability';
 import { allocationCanRun, fitsFor } from '@/lib/model-ladder';
 import { nodeAllocation } from '@/lib/market';
@@ -86,7 +87,7 @@ export async function POST(req: NextRequest) {
       if (loaded) model = loaded;
       else if (own.modelsLoaded[0] && allocationCanRun(alloc, own.modelsLoaded[0])) model = own.modelsLoaded[0];
     }
-    if (live && own.ollamaUrl) {
+    if (live && isDirectlyReachable(own.ollamaUrl)) {
       ollamaUrl = own.ollamaUrl;
       nodeId = own.id;
     } else {
@@ -98,6 +99,13 @@ export async function POST(req: NextRequest) {
     }
   } else {
     const r = await resolveOllamaUrl(model);
+    if (r.pull && r.nodeId) {
+      // Host behind NAT / loopback-only: hand the job to that host's agent to pull.
+      const job = await prisma.inferenceJob.create({
+        data: { userId, messages, model: r.model, private: isPrivate, targetNodeId: r.nodeId },
+      });
+      return Response.json({ queued: true, jobId: job.id, node: true });
+    }
     nodeId = r.nodeId;
     if (nodeId !== null || process.env.OLLAMA_URL) {
       ollamaUrl = r.url;

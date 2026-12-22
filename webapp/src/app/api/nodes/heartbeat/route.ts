@@ -2,6 +2,7 @@ import { getAgentNode } from '@/lib/node-auth';
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { listModels } from '@/lib/ollama';
+import { isDirectlyReachable, sanitizeModelList } from '@/lib/host-reach';
 import { nodeAllocation } from '@/lib/market';
 import { sanitizeAllocation } from '@/lib/hardware-pricing';
 import { recordUptime, maybeSettle } from '@/lib/payout';
@@ -47,9 +48,14 @@ export async function POST(req: NextRequest) {
   if (Number.isFinite(hours) && hours >= 1) allocationUpdate.hoursPerDay = Math.min(24, Math.round(hours));
 
   const ollamaUrl   = reportedUrl ?? node.ollamaUrl;
-  const modelsLoaded = ollamaUrl
-    ? await listModels(ollamaUrl).catch(() => node.modelsLoaded)
-    : node.modelsLoaded;
+  // Ask the host's Ollama only when the oracle really reaches THAT host; a loopback or
+  // LAN URL would list the oracle's own models instead. Otherwise trust what the agent
+  // reports about its own Ollama (it only receives jobs for models it really runs:
+  // a job for a missing model fails and earns nothing).
+  const reported = sanitizeModelList(body.models);
+  const modelsLoaded = isDirectlyReachable(ollamaUrl)
+    ? await listModels(ollamaUrl).catch(() => reported ?? node.modelsLoaded)
+    : (reported ?? node.modelsLoaded);
 
   const now = new Date();
   const updated = await prisma.node.update({
