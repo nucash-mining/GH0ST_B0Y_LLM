@@ -20,6 +20,7 @@ export function Header() {
     { href: '/pricing', label: 'Pricing' },
     { href: '/stats', label: 'Stats' },
     { href: '/explorer', label: 'Explorer' },
+    { href: '/run-a-node', label: 'Mine' },
     { href: '/node-program', label: 'Nodes' },
     { href: '/contribute', label: 'Contribute' },
     { href: '/dashboard', label: 'Dashboard', auth: true },

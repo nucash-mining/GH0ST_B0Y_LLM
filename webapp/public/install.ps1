@@ -1,13 +1,12 @@
 # GH0ST_B0Y Node Agent Installer for Windows
-# Usage: $env:GHOSTBOY_API="https://<oracle-api>"; iex (irm https://<site>/install.ps1)
-# Or: & ([scriptblock]::Create((irm https://<site>/install.ps1))) -Token "YOUR_TOKEN" -Api "https://<oracle-api>"
+# Usage (PowerShell): & ([scriptblock]::Create((irm https://llm.wattxchange.app/install.ps1))) -Token "YOUR_TOKEN"
+# Get YOUR_TOKEN from https://llm.wattxchange.app/contribute/
 
 param(
   [string]$Token = $env:GHOSTBOY_TOKEN,
-  [string]$Api = $(if ($env:GHOSTBOY_API) { $env:GHOSTBOY_API } else { "https://ghost-boy-llm.vercel.app" }),
-  [string]$Site = $env:GHOSTBOY_SITE
+  [string]$Api = $(if ($env:GHOSTBOY_API) { $env:GHOSTBOY_API } else { "https://llm-api.wattxchange.app" }),
+  [string]$Site = $(if ($env:GHOSTBOY_SITE) { $env:GHOSTBOY_SITE } else { "https://llm.wattxchange.app" })
 )
-if (-not $Site) { $Site = $Api }
 
 Write-Host ""
 Write-Host "  GH0ST_B0Y EV-LLM Node Agent" -ForegroundColor Cyan
@@ -27,6 +26,11 @@ New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 Write-Host "[+] Downloading agent..." -ForegroundColor Cyan
 Invoke-WebRequest "$Site/ghostboy-agent.py" -OutFile "$InstallDir\ghostboy-agent.py"
 
+if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) {
+    Write-Host "[!] Ollama is not installed. Install it from https://ollama.com/download/windows and re-run." -ForegroundColor Yellow
+    exit 1
+}
+
 Write-Host "[+] Installing Python dependencies..." -ForegroundColor Cyan
 python -m pip install rich --quiet
 
@@ -45,7 +49,7 @@ pause
 
 # Create scheduled task for auto-start
 $TaskName = "GhostBoyAgent"
-$Action = New-ScheduledTaskAction -Execute "python" -Argument "`"$InstallDir\ghostboy-agent.py`" --token $Token --api $Api"
+$Action = New-ScheduledTaskAction -Execute "python" -Argument "`"$InstallDir\ghostboy-agent.py`" --headless --token $Token --api $Api"
 $Trigger = New-ScheduledTaskTrigger -AtLogOn
 $Settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
 Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Force | Out-Null

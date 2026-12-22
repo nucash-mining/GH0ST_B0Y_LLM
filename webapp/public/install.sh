@@ -1,12 +1,13 @@
 #!/bin/bash
 # GH0ST_B0Y Node Agent Installer
-# Usage: curl -fsSL https://<site>/install.sh | bash -s -- --token YOUR_TOKEN --api https://<oracle-api>
+# Usage: curl -fsSL https://llm.wattxchange.app/install.sh | bash -s -- --token YOUR_TOKEN
+# Linux and macOS. Get YOUR_TOKEN from https://llm.wattxchange.app/contribute/
 
 set -e
 
 TOKEN="${GHOSTBOY_TOKEN:-}"
-API="${GHOSTBOY_API:-https://ghost-boy-llm.vercel.app}"
-SITE="${GHOSTBOY_SITE:-$API}"
+API="${GHOSTBOY_API:-https://llm-api.wattxchange.app}"
+SITE="${GHOSTBOY_SITE:-https://llm.wattxchange.app}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --token=*) TOKEN="${1#*=}" ;;
@@ -43,8 +44,21 @@ echo "[+] Downloading agent..."
 curl -fsSL "$SITE/ghostboy-agent.py" -o "$INSTALL_DIR/ghostboy-agent.py"
 chmod +x "$INSTALL_DIR/ghostboy-agent.py"
 
+# Ollama runs the models. The agent can install it too, but doing it here keeps the service non-interactive.
+if ! command -v ollama &>/dev/null; then
+  echo "[+] Installing Ollama (https://ollama.com)..."
+  curl -fsSL https://ollama.com/install.sh | sh
+fi
+
+# Private virtualenv: newer distros refuse system-wide pip installs (PEP 668).
 echo "[+] Installing Python dependencies..."
-python3 -m pip install rich --quiet
+PY="$INSTALL_DIR/venv/bin/python3"
+if ! python3 -m venv "$INSTALL_DIR/venv" 2>/dev/null; then
+  echo "[!] python3-venv is missing. Ubuntu/Debian: sudo apt install python3-venv   then re-run this installer."
+  exit 1
+fi
+"$PY" -m pip install --quiet --upgrade pip
+"$PY" -m pip install --quiet rich
 
 if [ -z "$TOKEN" ]; then
   echo ""
@@ -64,7 +78,7 @@ umask 022
 cat > "$INSTALL_DIR/start.sh" << 'EOF'
 #!/bin/bash
 set -a; . "$HOME/.ghostboy/agent.env"; set +a
-exec python3 "$HOME/.ghostboy/ghostboy-agent.py"
+exec "$HOME/.ghostboy/venv/bin/python3" "$HOME/.ghostboy/ghostboy-agent.py"
 EOF
 chmod +x "$INSTALL_DIR/start.sh"
 
@@ -79,7 +93,7 @@ After=network.target
 
 [Service]
 EnvironmentFile=$INSTALL_DIR/agent.env
-ExecStart=/usr/bin/env python3 $INSTALL_DIR/ghostboy-agent.py
+ExecStart=$PY $INSTALL_DIR/ghostboy-agent.py --headless
 Restart=always
 RestartSec=10
 User=$USER
@@ -98,5 +112,5 @@ echo ""
 echo "[✓] GH0ST_B0Y Node Agent installed at $INSTALL_DIR"
 echo ""
 echo "  Run now:   bash $INSTALL_DIR/start.sh"
-echo "  Or:        python3 $INSTALL_DIR/ghostboy-agent.py --token <token> --api $API"
+echo "  Dashboard: https://llm.wattxchange.app/contribute/"
 echo ""

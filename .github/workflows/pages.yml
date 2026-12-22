@@ -3,8 +3,8 @@ name: Deploy frontend to GitHub Pages
 # Static export of webapp/ → GitHub Pages. The API runs on the VPS
 # (see wattx-llm/deploy/vps). Configure in Settings → Secrets and variables →
 # Actions → Variables:
-#   API_BASE              (required) VPS API origin, e.g. https://llm-api.wattxchange.app
-#   PAGES_CNAME           custom domain, e.g. ghostboy.wattxchange.app (recommended)
+#   API_BASE              VPS API origin (default https://llm-api.wattxchange.app)
+#   PAGES_CNAME           custom domain (default llm.wattxchange.app)
 #   PAGES_BASE_PATH       only without a custom domain: "/GH0ST_B0Y_LLM"
 #   WALLETCONNECT_PROJECT_ID, CHAIN_ID, PAYMENT_RECEIVER, OLLAMA_DEFAULT_MODEL
 # And Settings → Pages → Source: "GitHub Actions".
@@ -48,13 +48,13 @@ jobs:
       - name: Build static site
         run: npm run build:pages
         env:
-          NEXT_PUBLIC_API_BASE: ${{ vars.API_BASE }}
-          PAGES_CNAME: ${{ vars.PAGES_CNAME }}
+          NEXT_PUBLIC_API_BASE: ${{ vars.API_BASE || 'https://llm-api.wattxchange.app' }}
+          PAGES_CNAME: ${{ vars.PAGES_CNAME || 'llm.wattxchange.app' }}
           PAGES_BASE_PATH: ${{ vars.PAGES_BASE_PATH }}
           NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID: ${{ vars.WALLETCONNECT_PROJECT_ID }}
           NEXT_PUBLIC_CHAIN_ID: ${{ vars.CHAIN_ID || '11155111' }}
           NEXT_PUBLIC_PAYMENT_RECEIVER: ${{ vars.PAYMENT_RECEIVER }}
-          NEXT_PUBLIC_OLLAMA_DEFAULT_MODEL: ${{ vars.OLLAMA_DEFAULT_MODEL || 'llama3.2:3b' }}
+          NEXT_PUBLIC_OLLAMA_DEFAULT_MODEL: ${{ vars.OLLAMA_DEFAULT_MODEL || 'qwen2.5:7b' }}
           # Must match TOKENS_PER_USD / PROVIDER_REVENUE_SHARE on the VPS
           NEXT_PUBLIC_CREDITS_PER_USD: ${{ vars.CREDITS_PER_USD || '100000' }}
           NEXT_PUBLIC_PROVIDER_SHARE: ${{ vars.PROVIDER_SHARE || '0.8' }}
