@@ -50,6 +50,7 @@ export function Header() {
           <Link href="/pricing" className="hover:text-ghost-cyan transition-colors">Pricing</Link>
           <Link href="/stats" className="hover:text-ghost-cyan transition-colors text-ghost-cyan/70">Stats</Link>
           <Link href="/explorer" className="hover:text-ghost-purple transition-colors text-ghost-purple/70">Explorer</Link>
+          <Link href="/run-a-node" className="hover:text-ghost-green transition-colors text-ghost-green/70">Mine</Link>
           <Link href="/node-program" className="hover:text-ghost-purple transition-colors text-ghost-purple/70">Nodes</Link>
           <Link href="/contribute" className="hover:text-ghost-green transition-colors text-ghost-green/70">Contribute</Link>
           {session && (
