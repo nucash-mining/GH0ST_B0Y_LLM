@@ -90,10 +90,15 @@ export async function getNetworkModels(): Promise<NetworkModels> {
 
   // auto: best model with an idle node that already has it; else best loaded anywhere (queues briefly)
   const byQuality = [...models].sort((a, b) => b.quality - a.quality);
+  // The operator's default (OLLAMA_DEFAULT_MODEL) wins whenever a free node has it loaded.
+  const preferredId = process.env.OLLAMA_DEFAULT_MODEL?.trim();
+  const preferred = models.find(m => m.id === preferredId && m.status === 'ready' && m.nodesIdle > 0);
   const idle = byQuality.find(m => m.status === 'ready' && m.nodesIdle > 0);
   const loaded = byQuality.find(m => m.status === 'ready');
-  const auto = idle?.id ?? loaded?.id ?? null;
-  const autoReason = idle
+  const auto = preferred?.id ?? idle?.id ?? loaded?.id ?? null;
+  const autoReason = preferred
+    ? `${preferred.label}: network default, free node ready`
+    : idle
     ? `${idle.label}: best model with a free node right now`
     : loaded
       ? `${loaded.label}: best loaded model; all its nodes are busy, so it may queue`
@@ -114,5 +119,5 @@ export async function getNetworkModels(): Promise<NetworkModels> {
 export async function resolveModelName(requested: string | undefined | null): Promise<string> {
   if (requested && requested !== 'auto') return requested;
   const net = await getNetworkModels();
-  return net.auto ?? process.env.OLLAMA_DEFAULT_MODEL ?? 'llama3.2:3b';
+  return net.auto ?? process.env.OLLAMA_DEFAULT_MODEL ?? 'qwen2.5:7b';
 }

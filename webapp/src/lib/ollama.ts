@@ -7,7 +7,7 @@ export interface OllamaMessage {
 
 export async function* streamChat(
   messages: OllamaMessage[],
-  model: string = process.env.OLLAMA_DEFAULT_MODEL || 'llama3.2',
+  model: string = process.env.OLLAMA_DEFAULT_MODEL || 'qwen2.5:7b',
   baseUrl: string = DEFAULT_OLLAMA_URL
 ): AsyncGenerator<string> {
   const res = await fetch(`${baseUrl}/api/chat`, {

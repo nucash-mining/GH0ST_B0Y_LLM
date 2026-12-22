@@ -174,7 +174,7 @@ export async function resolveCompute(
   requestedModel: string,
   jobId?: string,
 ): Promise<ComputeResolution> {
-  const model = requestedModel || process.env.OLLAMA_DEFAULT_MODEL || 'llama3.2';
+  const model = requestedModel || process.env.OLLAMA_DEFAULT_MODEL || 'qwen2.5:7b';
 
   // 1. Try single node that has the model loaded and enough VRAM
   const fit = await getLiveNodes(model);
