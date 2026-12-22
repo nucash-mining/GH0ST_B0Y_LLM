@@ -17,7 +17,8 @@ const noopStorage = {
 
 export const wagmiConfig = getDefaultConfig({
   appName: 'GH0ST_B0Y Oracle',
-  projectId: process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID ?? 'ghost-boy-oracle',
+  // `||` not `??`: CI passes an empty string when the repo variable is unset, and an empty id crashes the app.
+  projectId: process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID || 'ghost-boy-oracle',
   chains: SUPPORTED_CHAINS,
   // Sign-in only needs a signature, so any EVM wallet works. Installed extensions that
   // announce themselves (EIP-6963) are listed automatically; "Browser Wallet" catches the rest.
