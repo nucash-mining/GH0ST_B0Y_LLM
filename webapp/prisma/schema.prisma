@@ -191,12 +191,54 @@ model NodeEarning {
   kind       String    @default("work") // work = served a job · availability = hourly share for hardware kept online
   credits    Int       @default(0) // usdValue in credits (the token unit users pay in)
   epochStart DateTime? // availability pay: the hour it settles
+  model        String? // work pay: the model served (per-subscription payouts split by model)
+  inputTokens  Int?
+  outputTokens Int?
   createdAt  DateTime  @default(now())
 
   node Node @relation(fields: [nodeId], references: [id], onDelete: Cascade)
 
   @@index([nodeId, createdAt])
   @@index([kind, createdAt])
+  @@index([userId, createdAt])
+}
+
+/// Time a node spent online able to serve one model, per hour. Splits the host share of a
+/// subscription whose subscriber used nothing (lib/plan-payouts.ts).
+model NodeModelUptime {
+  id        String   @id @default(cuid())
+  nodeId    String
+  model     String
+  hourStart DateTime
+  seconds   Float    @default(0)
+
+  @@unique([nodeId, model, hourStart])
+  @@index([model, hourStart])
+}
+
+/// A Subscribed event of the ModelSubscriptions contract (Polygon), indexed by lib/plan-payouts.ts.
+model PlanPurchase {
+  id         String   @id // txHash:logIndex
+  txHash     String
+  blockNumber Int
+  paidAt     DateTime // block time
+  user       String   // payer address, lowercase
+  modelId    Int
+  coin       String   // lowercase
+  periods    Int
+  paid       String   // coin base units
+  usdValue   String   // 1e-8 USD
+  firstEpoch Int
+
+  @@index([coin, firstEpoch])
+  @@index([txHash])
+}
+
+/// Small key/value state (indexer cursors).
+model OracleState {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
 }
 
 /// Hardware a node kept online during one payout epoch: allocation × seconds, per component.

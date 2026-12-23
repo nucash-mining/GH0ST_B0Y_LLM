@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { isAddress } from 'viem';
-import { buildCoinEpochTree } from '@/lib/model-subscriptions';
+import { buildCoinEpochTree } from '@/lib/plan-payouts';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';

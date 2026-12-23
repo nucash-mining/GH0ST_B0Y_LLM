@@ -23,6 +23,7 @@ export function Header() {
     { href: '/run-a-node', label: 'Mine' },
     { href: '/node-program', label: 'Nodes' },
     { href: '/contribute', label: 'Contribute' },
+    { href: '/docs/hosting', label: 'Docs' },
     { href: '/dashboard', label: 'Dashboard', auth: true },
     { href: '/vault', label: 'Vault', auth: true },
     { href: '/account', label: 'Account', auth: true },
@@ -53,6 +54,7 @@ export function Header() {
           <Link href="/run-a-node" className="hover:text-ghost-green transition-colors text-ghost-green/70">Mine</Link>
           <Link href="/node-program" className="hover:text-ghost-purple transition-colors text-ghost-purple/70">Nodes</Link>
           <Link href="/contribute" className="hover:text-ghost-green transition-colors text-ghost-green/70">Contribute</Link>
+          <Link href="/docs/hosting" className="hover:text-ghost-cyan transition-colors text-ghost-muted">Docs</Link>
           {session && (
             <>
               <Link href="/dashboard" className="hover:text-ghost-cyan transition-colors">Dashboard</Link>

@@ -10,6 +10,13 @@ export const metadata = {
 const SITE = 'https://llm.wattxchange.app';
 const API = 'https://llm-api.wattxchange.app';
 
+const APP_DL = (process.env.NEXT_PUBLIC_DOWNLOADS_BASE || '/downloads').replace(/\/$/, '');
+const HOST_APP = [
+  { label: 'Windows 10/11', file: 'gh0st-host-windows-amd64.exe' },
+  { label: 'Linux x86-64', file: 'gh0st-host-linux-amd64.tar.gz' },
+  { label: 'Linux ARM64', file: 'gh0st-host-linux-arm64.tar.gz' },
+];
+
 const DOWNLOADS = [
   { name: 'install.sh', href: '/install.sh', what: 'Linux & macOS installer: Ollama, agent, private Python env, systemd service' },
   { name: 'install.ps1', href: '/install.ps1', what: 'Windows installer: agent + auto-start at login (Task Scheduler)' },
@@ -56,6 +63,28 @@ export default function RunANodePage() {
         </p>
         <p className="text-ghost-muted leading-relaxed max-w-2xl mt-3">
           No open ports and no public IP needed: the agent connects out to the network and pulls work.
+        </p>
+      </section>
+
+      <section className="relative max-w-4xl mx-auto px-4 pb-10">
+        <h2 className="font-mono text-lg font-bold text-ghost-cyan mb-2">Easiest: the GH0ST_B0Y Host app</h2>
+        <p className="text-sm text-ghost-muted leading-relaxed mb-4 max-w-2xl">
+          One program for Windows and Linux, no Python needed. Paste your agent token, choose what to share, and press
+          Start sharing. It shows every job you serve, your measured electricity cost, your running payout estimate and
+          payouts ready to claim. You still need <a href="https://ollama.com/download" className="text-ghost-green underline">Ollama</a>.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-3">
+          {HOST_APP.map(d => (
+            <a key={d.file} href={`${APP_DL}/${d.file}`} download className="block border border-ghost-green/40 rounded-lg p-4 hover:border-ghost-green transition-colors">
+              <div className="font-mono text-sm text-ghost-green">{d.label}</div>
+              <div className="text-[11px] text-ghost-muted mt-1 break-all font-mono">{d.file}</div>
+            </a>
+          ))}
+        </div>
+        <p className="text-xs text-ghost-muted mt-3">
+          <Link href="/docs/hosting" className="text-ghost-green underline">How hosting, payouts and pricing work</Link>
+          {' '}· <a href={`${APP_DL}/SHA256SUMS.txt`} className="text-ghost-green underline">checksums</a>
+          {' '}· Prefer a script or a server? Use the agent below.
         </p>
       </section>
 
@@ -143,6 +172,11 @@ bash ~/.ghostboy/start.sh`}</Code>
             To share the hourly pool, a node must have served at least one request in the last 24 hours. Failed
             requests lower your share. The hardware chains only grow while the network has a node that can actually
             run a model.
+          </p>
+          <p>
+            $5 model plans are paid separately, on Polygon: 80% of each plan goes to the hosts that served that
+            subscriber, split by the work each did, in the coin the subscriber paid with. Prices are set so hosts earn
+            more than their electricity costs at $0.11/kWh. <Link href="/docs/hosting" className="text-ghost-green underline">Details</Link>.
           </p>
         </div>
       </section>

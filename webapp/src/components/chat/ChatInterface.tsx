@@ -8,7 +8,7 @@ import { Send, Square, Trash2, Lock, Unlock, Brain, Server } from 'lucide-react'
 import ReactMarkdown from 'react-markdown';
 import { Button } from '../ui/Button';
 import { formatTokens } from '@/lib/utils';
-import { tierForModel, CREDITS_PER_USD, PLANS } from '@/lib/billing';
+import { modelPrice, CREDITS_PER_USD, PLANS } from '@/lib/billing';
 import { ConnectButton } from '@rainbow-me/rainbowkit';
 import { useWalletLock } from '@/components/auth/WalletSessionGuard';
 import type { NetworkModels } from '@/lib/model-availability';
@@ -51,7 +51,8 @@ export function ChatInterface() {
 
   const isLocal = model === 'local';
   const effectiveModel = model === 'auto' ? network?.auto ?? 'llama3.2:3b' : model;
-  const tier = tierForModel(effectiveModel);
+  const price = modelPrice(effectiveModel);
+  const fmtPrice = (x: number) => (x < 0.01 ? x.toFixed(4) : x.toFixed(3));
 
   // What the online hardware can serve right now (refreshes; "auto" follows it)
   useEffect(() => {
@@ -311,7 +312,7 @@ export function ChatInterface() {
             title={isLocal ? localPlan?.why : model === 'auto' ? network?.autoReason : 'List price per million tokens'}>
             {isLocal
               ? (localPlan ? `${localPlan.label} via ${localPlan.engine} · ~${localPlan.approxMb >= 1024 ? `${(localPlan.approxMb / 1024).toFixed(1)} GB` : `${localPlan.approxMb} MB`}` : 'checking this device…')
-              : `$${tier.inputPerMTok}/$${tier.outputPerMTok} per MTok in/out`}
+              : `$${fmtPrice(price.inputPerMTok)}/$${fmtPrice(price.outputPerMTok)} per MTok in/out`}
           </span>
         </div>
         <div className="flex items-center gap-3">

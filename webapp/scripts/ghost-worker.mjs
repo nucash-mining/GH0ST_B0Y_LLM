@@ -89,6 +89,35 @@ async function maybePost() {
   } catch (e) { log('feed post failed:', e.shortMessage || e.message); }
 }
 
+// Once ModelSubscriptions' 7-day timelock on the wGHOST proposal is over, send applyCoin(wGHOST)
+// from the reporter key. applyCoin is open to anyone and only activates the coin and feed the owner
+// already proposed, so this needs no extra rights; it only saves someone a manual click.
+const SUBS = process.env.MODEL_SUBS_ADDRESS || '';
+const WGHOST = '0xb5e0CFe1B4dB501aC003B740665bf43192cC7853';
+const SUBS_ABI = parseAbi([
+  'function pendingCoins(address) view returns (address feed, uint32 maxAge, uint64 eta)',
+  'function coins(address) view returns (address feed, uint32 maxAge, uint8 decimals, uint8 feedDecimals, bool active)',
+  'function applyCoin(address)',
+]);
+let wghostDone = false;
+async function maybeApplyWGhost() {
+  if (wghostDone || !wallet || !/^0x[0-9a-fA-F]{40}$/.test(SUBS)) return;
+  try {
+    const [[, , , , active], [feed, , eta]] = await Promise.all([
+      pub.readContract({ address: SUBS, abi: SUBS_ABI, functionName: 'coins', args: [WGHOST] }),
+      pub.readContract({ address: SUBS, abi: SUBS_ABI, functionName: 'pendingCoins', args: [WGHOST] }),
+    ]);
+    if (active || eta === BigInt(0)) { wghostDone = true; return log(active ? 'wGHOST is active on ModelSubscriptions' : 'no wGHOST proposal pending'); }
+    if (FEED && feed.toLowerCase() !== FEED.toLowerCase()) { wghostDone = true; return log(`pending wGHOST feed ${feed} is not ours (${FEED}); not applying`); }
+    const chainNow = Number((await pub.getBlock()).timestamp);
+    if (chainNow < Number(eta) + 60) return;
+    const hash = await wallet.writeContract({ address: SUBS, abi: SUBS_ABI, functionName: 'applyCoin', args: [WGHOST] });
+    const rc = await pub.waitForTransactionReceipt({ hash });
+    log(`applyCoin(wGHOST) tx ${hash} ${rc.status}`);
+    if (rc.status === 'success') wghostDone = true;
+  } catch (e) { log('applyCoin(wGHOST) failed:', e.shortMessage || e.message); }
+}
+
 async function poll() {
   if (!SECRET) return;
   try {
@@ -103,6 +132,8 @@ async function poll() {
 log(`ghost worker up; feed ${FEED || '(none)'}; reporter ${account?.address ?? '(no key, not posting)'}`);
 await sample();
 await maybePost();
+await maybeApplyWGhost();
 setInterval(poll, 60_000);
 setInterval(sample, 3600_000);
 setInterval(maybePost, 600_000);
+setInterval(maybeApplyWGhost, 600_000);

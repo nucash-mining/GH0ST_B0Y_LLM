@@ -92,6 +92,9 @@ export async function chargeUsage(opts: {
           usdValue: charge.providerUsd * WORK_SHARE,
           credits: Math.floor(charge.providerUsd * WORK_SHARE * CREDITS_PER_USD),
           kind: 'work',
+          model: opts.model,
+          inputTokens: charge.inputTokens,
+          outputTokens: charge.outputTokens,
         },
       });
     }

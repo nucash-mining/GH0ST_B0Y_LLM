@@ -10,6 +10,7 @@ import { noteHostContact } from '@/lib/host-online';
 import { servableModels } from '@/lib/network-power';
 import { maybeAudit } from '@/lib/model-audit';
 import { modelsForAllocation } from '@/lib/model-ladder';
+import { recordModelUptime } from '@/lib/plan-payouts';
 
 export async function POST(req: NextRequest) {
   const auth = req.headers.get('authorization')?.replace('Bearer ', '').trim();
@@ -83,8 +84,11 @@ export async function POST(req: NextRequest) {
   });
 
   // Hardware kept online this epoch → availability pay (credited to the allocation in force now).
-  const serving = (await servableModels(updated).catch(() => [])).length > 0;
+  const servable = await servableModels(updated).catch(() => [] as string[]);
+  const serving = servable.length > 0;
   await recordUptime(node.id, node.lastHeartbeat, now, nodeAllocation(updated), serving).catch(err => console.error('[uptime]', err));
+  // Per-model availability: splits the host share of a subscription whose subscriber used nothing.
+  await recordModelUptime(node.id, node.lastHeartbeat, now, servable).catch(err => console.error('[model-uptime]', err));
   maybeAudit();
   void maybeSettle();
 

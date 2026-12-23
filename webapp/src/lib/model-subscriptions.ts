@@ -7,22 +7,18 @@
  * Use beyond the allowance (or on other models) comes out of the normal credit balance.
  *
  * Hosts are paid in the coin subscribers paid with: after an epoch ends, the oracle splits each
- * coin's host pool by what hosts earned in that window (served work + availability, the same
- * numbers used everywhere else) and publishes a Merkle tree per coin. The reporter posts each
- * root on-chain; hosts claim themselves.
+ * coin's host pool subscription by subscription, between the hosts that served each subscriber
+ * (lib/plan-payouts.ts), and publishes a Merkle tree per coin. The reporter posts each root
+ * on-chain; anyone can then send a host's claim, and the coin goes to the host's wallet.
  */
-import { createPublicClient, http, keccak256, encodeAbiParameters, decodeEventLog, parseAbi, getAddress } from 'viem';
+import { createPublicClient, http, keccak256, encodeAbiParameters, decodeEventLog, parseAbi } from 'viem';
 import { polygon } from 'viem/chains';
-import { promises as fs } from 'fs';
-import path from 'path';
 import { Prisma } from '@prisma/client';
 import { prisma } from './prisma';
 import { CREDITS_PER_USD } from './billing';
-import { merkle } from './watt-subscriptions';
 
 export const MODEL_SUBS_ADDRESS = (process.env.MODEL_SUBS_ADDRESS || process.env.NEXT_PUBLIC_MODEL_SUBS_ADDRESS || '') as `0x${string}` | '';
 const RPC = process.env.MODEL_SUBS_RPC || 'https://polygon.drpc.org';
-const ROOTS_DIR = process.env.MODEL_ROOTS_DIR || path.join(process.cwd(), '.model-roots');
 const PERIOD_MS = 30 * 24 * 3600_000;
 
 /** Credits per 30-day period of one model plan. Default: the plan's $5 at the normal credit rate. */
@@ -43,6 +39,9 @@ export const MODEL_SUBS_ABI = parseAbi([
   'function coins(address) view returns (address feed, uint32 maxAge, uint8 decimals, uint8 feedDecimals, bool active)',
   'function activeUntil(address, uint32) view returns (uint64)',
   'function pools(uint256, address) view returns (uint128 providerPool, uint128 treasuryAmt, uint128 rootTotal, uint128 claimed, bytes32 root, uint64 rootPostedAt, bool closed, bool settled)',
+  'function hasClaimed(uint256, address, address) view returns (bool)',
+  'function currentEpoch() view returns (uint256)',
+  'function providerBps() view returns (uint16)',
 ]);
 
 export const polygonClient = createPublicClient({ chain: polygon, transport: http(RPC) });
@@ -140,60 +139,4 @@ export function modelLeafFor(epoch: bigint, coin: `0x${string}`, host: `0x${stri
   const inner = keccak256(encodeAbiParameters(
     [{ type: 'uint256' }, { type: 'address' }, { type: 'address' }, { type: 'uint256' }], [epoch, coin, host, amount]));
   return keccak256(inner);
-}
-
-export type CoinEpochTree = {
-  epoch: number; coin: string; windowStart: string; windowEnd: string;
-  providerPool: string; total: string; root: `0x${string}`;
-  claims: Record<string, { amount: string; proof: `0x${string}`[]; usd: number }>;
-};
-
-/**
- * Build (once) and return the payout tree for an ended epoch and one coin. The first build is
- * stored and served unchanged, so the posted root and the proofs hosts download always agree.
- */
-export async function buildCoinEpochTree(epoch: number, coinIn: string): Promise<CoinEpochTree> {
-  const coin = getAddress(coinIn);
-  const file = path.join(ROOTS_DIR, `epoch-${epoch}-${coin.toLowerCase()}.json`);
-  try { return JSON.parse(await fs.readFile(file, 'utf8')); } catch { /* build it */ }
-  if (!modelSubsEnabled()) throw new Error('Model subscriptions not configured');
-  const addr = MODEL_SUBS_ADDRESS as `0x${string}`;
-  const [genesis, epochLen, pool] = await Promise.all([
-    polygonClient.readContract({ address: addr, abi: MODEL_SUBS_ABI, functionName: 'genesis' }),
-    polygonClient.readContract({ address: addr, abi: MODEL_SUBS_ABI, functionName: 'EPOCH' }),
-    polygonClient.readContract({ address: addr, abi: MODEL_SUBS_ABI, functionName: 'pools', args: [BigInt(epoch), coin] }),
-  ]);
-  const start = Number(genesis + BigInt(epoch) * epochLen) * 1000;
-  const end = start + Number(epochLen) * 1000;
-  if (Date.now() < end + 6 * 3600_000) throw new Error('Epoch not finished settling yet');
-  const providerPool = pool[0];
-
-  const earned = await prisma.nodeEarning.groupBy({
-    by: ['nodeId'], where: { createdAt: { gte: new Date(start), lt: new Date(end) } }, _sum: { usdValue: true },
-  });
-  const nodes = await prisma.node.findMany({ where: { id: { in: earned.map(e => e.nodeId) } }, select: { id: true, walletAddress: true } });
-  const walletOf = new Map(nodes.map(n => [n.id, n.walletAddress]));
-  const usdByWallet = new Map<string, number>();
-  for (const e of earned) {
-    const w = walletOf.get(e.nodeId);
-    const usd = e._sum.usdValue ?? 0;
-    if (!w || !/^0x[0-9a-fA-F]{40}$/.test(w) || usd <= 0) continue;
-    const k = getAddress(w);
-    usdByWallet.set(k, (usdByWallet.get(k) ?? 0) + usd);
-  }
-  const totalUsd = [...usdByWallet.values()].reduce((s, x) => s + x, 0);
-  const SCALE = BigInt(1_000_000_000);
-  const entries = [...usdByWallet.entries()]
-    .map(([w, usd]) => ({ w: w as `0x${string}`, usd, amount: totalUsd > 0 ? providerPool * BigInt(Math.floor((usd / totalUsd) * 1e9)) / SCALE : BigInt(0) }))
-    .filter(x => x.amount > BigInt(0))
-    .sort((a, b) => a.w.localeCompare(b.w));
-  const { root, proofs } = merkle(entries.map(x => modelLeafFor(BigInt(epoch), coin, x.w, x.amount)));
-  const tree: CoinEpochTree = {
-    epoch, coin, windowStart: new Date(start).toISOString(), windowEnd: new Date(end).toISOString(),
-    providerPool: providerPool.toString(), total: entries.reduce((s, x) => s + x.amount, BigInt(0)).toString(), root,
-    claims: Object.fromEntries(entries.map((x, i) => [x.w, { amount: x.amount.toString(), proof: proofs[i], usd: x.usd }])),
-  };
-  await fs.mkdir(ROOTS_DIR, { recursive: true });
-  await fs.writeFile(file, JSON.stringify(tree, null, 2));
-  return tree;
 }

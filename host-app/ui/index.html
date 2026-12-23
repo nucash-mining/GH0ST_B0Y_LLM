@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GH0ST_B0Y Host</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><img src="icon.png" alt="" width="28" height="28"><span>GH0ST_B0Y Host</span><span id="ver" class="mut"></span></div>
+  <div class="hdr-right">
+    <span id="pill" class="pill">Stopped</span>
+    <button id="toggle" class="primary">Start sharing</button>
+  </div>
+</header>
+<nav id="tabs">
+  <button data-tab="home" class="on">Overview</button>
+  <button data-tab="share">Share</button>
+  <button data-tab="earn">Earnings</button>
+  <button data-tab="jobs">Jobs</button>
+  <button data-tab="settings">Settings</button>
+</nav>
+<div id="banner" class="banner" hidden></div>
+<main>
+  <section data-panel="home">
+    <div id="setup" class="card" hidden>
+      <h2>Connect this computer</h2>
+      <ol class="steps">
+        <li>Open the <a href="#" data-open="https://llm.wattxchange.app/contribute">Contribute page</a>, sign in with the wallet that should receive payouts, and copy your agent token.</li>
+        <li>Paste it here and save.</li>
+      </ol>
+      <div class="row"><input id="tokenIn" type="password" placeholder="Agent token" autocomplete="off"><button id="tokenSave" class="primary">Save token</button></div>
+    </div>
+    <div class="grid">
+      <div class="card">
+        <h3>This computer</h3>
+        <dl id="hw"></dl>
+      </div>
+      <div class="card">
+        <h3>Ollama</h3>
+        <div id="ollama"></div>
+      </div>
+      <div class="card">
+        <h3>Network</h3>
+        <dl id="net"></dl>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Models</h3>
+      <p class="mut">The network sends this computer jobs only for models it has. Recommended models fit what you share.</p>
+      <table class="t" id="models"><thead><tr><th>Model</th><th>Size</th><th>Status</th><th></th></tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+
+  <section data-panel="share" hidden>
+    <div class="card">
+      <h3>What to share</h3>
+      <p class="mut">Limits are enforced on this computer: jobs never use more CPU threads than you set, and the network only sends models that fit the VRAM you share. Changes apply within a minute.</p>
+      <div id="alloc" class="alloc"></div>
+      <div class="row wrap">
+        <label class="inl">Hours per day online <input id="hours" type="number" min="1" max="24"></label>
+        <label class="inl">Your electricity price, USD per kWh <input id="kwh" type="number" min="0.01" max="4.99" step="0.01"></label>
+        <label class="inl chk"><input id="autoPull" type="checkbox"> Download recommended models automatically</label>
+      </div>
+      <div class="row"><button id="allocSave" class="primary">Save</button><button id="allocSuggest">Use suggested</button><span id="allocMsg" class="mut"></span></div>
+    </div>
+  </section>
+
+  <section data-panel="earn" hidden>
+    <div class="card">
+      <h3>How you are paid</h3>
+      <p>Each $5 model plan pays 80% of its price to hosts. That money goes to the hosts that served <b>that subscriber</b>, split by the work each did: generated tokens, plus prompt tokens weighted by their energy cost. If a subscriber used nothing, it goes to the hosts that kept the model online, by hours. You are paid in the coin the subscriber paid with, on Polygon. <a href="#" data-open="https://llm.wattxchange.app/docs/hosting">Read the full rules</a></p>
+    </div>
+    <div class="card">
+      <h3>Running estimate</h3>
+      <p class="mut">Epochs still counting usage. Amounts grow as subscribers you served keep using the network, and are fixed when the epoch's payout tree is built.</p>
+      <table class="t" id="estimates"><thead><tr><th>Epoch</th><th>Coin</th><th>Estimate</th><th>Plans</th><th>Work</th><th>Hours</th><th>Counting until</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div class="card">
+      <h3>Payouts ready or paid</h3>
+      <p class="mut">After an epoch's payout tree is posted there is a 2-day review window, then anyone can send the claim and the coin goes straight to your payout wallet.</p>
+      <table class="t" id="claims"><thead><tr><th>Epoch</th><th>Coin</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody></tbody></table>
+      <div class="row"><button id="claimOpen">Open the claim page</button><span id="wallet" class="mut"></span></div>
+    </div>
+    <div class="card">
+      <h3>Your electricity versus what you are paid</h3>
+      <p class="mut">Measured on this computer for each model you served (GPU power from nvidia-smi, plus 25 W for the rest of the PC and a 90% efficient power supply), priced at your electricity rate. "Paid" is the host share of the list price, which is what a subscriber who uses their whole allowance leaves you. Most subscribers use much less, so the real figure per token is usually higher.</p>
+      <table class="t" id="energy"><thead><tr><th>Model</th><th>Jobs</th><th>Your cost / 1M generated</th><th>Paid / 1M generated</th><th>Margin</th></tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+
+  <section data-panel="jobs" hidden>
+    <div class="card">
+      <h3>Served</h3>
+      <dl id="served"></dl>
+    </div>
+    <div class="card">
+      <h3>Recent jobs (this computer's own log)</h3>
+      <table class="t" id="jobs"><thead><tr><th>Time</th><th>Model</th><th>Prompt</th><th>Generated</th><th>Seconds</th><th>Energy</th><th>Result</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div class="card">
+      <h3>Activity</h3>
+      <div id="log" class="log"></div>
+    </div>
+  </section>
+
+  <section data-panel="settings" hidden>
+    <div class="card">
+      <h3>Account</h3>
+      <div class="row"><input id="tokenIn2" type="password" placeholder="Agent token (leave empty to keep the current one)" autocomplete="off"><button id="tokenSave2">Replace token</button></div>
+      <div class="row"><label class="inl grow">Oracle API <input id="apiIn" type="url"></label><button id="apiSave">Save</button></div>
+    </div>
+    <div class="card">
+      <h3>Startup</h3>
+      <label class="chk"><input id="autostart" type="checkbox"> Start in the background when I sign in</label>
+      <p class="mut">Closing the window keeps sharing running. Use Quit to stop the app.</p>
+      <p class="mut" id="cfgDir"></p>
+      <div class="row"><button id="quit" class="danger">Quit GH0ST_B0Y Host</button></div>
+    </div>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

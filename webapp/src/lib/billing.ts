@@ -17,6 +17,7 @@
  */
 
 import { LADDER_BY_ID } from './model-ladder';
+import { modelEnergy } from './energy-pricing';
 
 export const CREDITS_PER_USD = Number(process.env.NEXT_PUBLIC_CREDITS_PER_USD ?? process.env.TOKENS_PER_USD ?? 100_000);
 export const PROVIDER_SHARE = Number(process.env.NEXT_PUBLIC_PROVIDER_SHARE ?? process.env.PROVIDER_REVENUE_SHARE ?? 0.8);
@@ -29,11 +30,18 @@ export type ModelTier = {
   outputPerMTok: number;  // USD
 };
 
+// Prices come from the model's own energy cost (lib/energy-pricing.ts): each request is priced
+// for its exact model. A tier's figures are those of its largest model, i.e. the most a model in
+// that tier costs.
+const tierPrice = (model: string) => {
+  const e = modelEnergy(model);
+  return { inputPerMTok: e.inputPerMTok, outputPerMTok: e.outputPerMTok };
+};
 export const MODEL_TIERS: ModelTier[] = [
-  { id: 'small',  label: 'Small (≤ 4B)',   examples: 'llama3.2:3b, phi3:mini',       inputPerMTok: 0.10, outputPerMTok: 0.40 },
-  { id: 'medium', label: 'Medium (5–14B)', examples: 'llama3.2, mistral, qwen2.5:7b', inputPerMTok: 0.30, outputPerMTok: 1.20 },
-  { id: 'large',  label: 'Large (15–40B)', examples: 'qwen2.5:32b, mixtral',         inputPerMTok: 0.80, outputPerMTok: 3.20 },
-  { id: 'xl',     label: 'XL (> 40B)',     examples: 'llama3.1:70b',                 inputPerMTok: 2.00, outputPerMTok: 8.00 },
+  { id: 'small',  label: 'Small (≤ 4B)',   examples: 'llama3.2:3b, phi3.5',          ...tierPrice('phi3.5') },
+  { id: 'medium', label: 'Medium (5–14B)', examples: 'qwen2.5:7b, llama3.1:8b, qwen2.5:14b', ...tierPrice('qwen2.5:14b') },
+  { id: 'large',  label: 'Large (15–40B)', examples: 'qwen2.5:32b, mixtral',         ...tierPrice('qwen2.5:32b') },
+  { id: 'xl',     label: 'XL (> 40B)',     examples: 'llama3.1:70b',                 ...tierPrice('llama3.1:70b') },
 ];
 
 export function tierForModel(model: string): ModelTier {
@@ -61,9 +69,15 @@ export type Charge = {
   providerUsd: number;      // what the serving node earns
 };
 
+/** List price of one model, USD per million tokens (host electricity + margin, ÷ host share). */
+export function modelPrice(model: string): { inputPerMTok: number; outputPerMTok: number } {
+  return tierPrice(model);
+}
+
 export function priceUsage(model: string, inputTokens: number, outputTokens: number): Charge {
   const tier = tierForModel(model);
-  const costUsd = (inputTokens * tier.inputPerMTok + outputTokens * tier.outputPerMTok) / 1_000_000;
+  const price = modelPrice(model);
+  const costUsd = (inputTokens * price.inputPerMTok + outputTokens * price.outputPerMTok) / 1_000_000;
   return {
     tier: tier.id,
     inputTokens,
