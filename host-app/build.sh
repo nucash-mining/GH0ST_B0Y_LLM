@@ -12,7 +12,10 @@ LDF="-s -w -buildid="
 
 if command -v x86_64-w64-mingw32-windres >/dev/null; then
   python3 packaging/make-ico.py ui/icon.png packaging/icon.ico
-  (cd packaging && x86_64-w64-mingw32-windres -O coff -i app.rc -o ../rsrc_windows_amd64.syso)
+  # windres runs the .rc through a C preprocessor: mingw gcc if installed, else the system cpp.
+  (cd packaging && { x86_64-w64-mingw32-windres -O coff -i app.rc -o ../rsrc_windows_amd64.syso 2>/dev/null \
+      || x86_64-w64-mingw32-windres --preprocessor=cpp -O coff -i app.rc -o ../rsrc_windows_amd64.syso; }) \
+    || { echo "warning: windres failed; building the .exe without an icon" >&2; rm -f rsrc_windows_amd64.syso; }
 fi
 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$LDF -H=windowsgui" -o "$OUT/gh0st-host-windows-amd64.exe" .
 rm -f rsrc_windows_amd64.syso packaging/icon.ico
