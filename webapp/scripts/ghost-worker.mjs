@@ -1,0 +1,108 @@
+#!/usr/bin/env node
+/**
+ * GHOST worker for the oracle (run from webapp/ with the oracle's env, under pm2).
+ *
+ *  - every minute: POST /api/subscriptions/ghost/poll so paid GHOST invoices get their plans.
+ *  - every hour:   sample GHOST/USD from Coinpaprika (Qutrade is GHOST's only live market).
+ *  - every 10 min: once the feed's minInterval has passed, post the median of the last 24h of
+ *    samples to the CappedPriceFeed, clamped to its per-post cap. With fewer than 6 samples in
+ *    24h it posts nothing, so the feed goes stale after 2 days and GHOST payments pause on their
+ *    own rather than run on an old price. Posting needs GHOST_FEED_REPORTER_KEY (the feed's
+ *    reporter, a hot key that lives only in this box's oracle env).
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { createPublicClient, createWalletClient, http, parseAbi, formatEther } from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
+import { polygon } from 'viem/chains';
+
+const PORT = process.env.PORT || '3000';
+const SECRET = process.env.ORACLE_SECRET || '';
+const FEED = process.env.GHOST_FEED_ADDRESS || '';
+const KEY = process.env.GHOST_FEED_REPORTER_KEY || '';
+const RPC = process.env.MODEL_SUBS_RPC || 'https://polygon.drpc.org';
+const SAMPLES = process.env.GHOST_PRICE_SAMPLES || path.join(os.homedir(), '.config/ghostboy-oracle/ghost-price-samples.json');
+const PRICE_URL = 'https://api.coinpaprika.com/v1/tickers/ghost-ghost';
+const MIN_SAMPLES = 6;
+const DAY = 86_400;
+
+const FEED_ABI = parseAbi([
+  'function latestRoundData() view returns (uint80, int256, uint256, uint256, uint80)',
+  'function minInterval() view returns (uint32)',
+  'function maxStepBps() view returns (uint16)',
+  'function reporter() view returns (address)',
+  'function post(int256)',
+]);
+const pub = createPublicClient({ chain: polygon, transport: http(RPC) });
+const account = /^0x[0-9a-fA-F]{64}$/.test(KEY) ? privateKeyToAccount(KEY) : null;
+const wallet = account ? createWalletClient({ account, chain: polygon, transport: http(RPC) }) : null;
+const log = (...a) => console.log(new Date().toISOString(), ...a);
+
+function readSamples() {
+  try { return JSON.parse(fs.readFileSync(SAMPLES, 'utf8')); } catch { return []; }
+}
+
+async function sample() {
+  try {
+    const r = await fetch(PRICE_URL, { signal: AbortSignal.timeout(15_000) });
+    const d = await r.json();
+    const price = Number(d?.quotes?.USD?.price);
+    const at = Date.parse(d?.last_updated) / 1000;
+    if (!(price > 0) || !(Date.now() / 1000 - at < 2 * 3600)) return log('price sample skipped: stale or missing', d?.last_updated);
+    const now = Math.floor(Date.now() / 1000);
+    const keep = readSamples().filter(s => now - s.t <= 2 * DAY);
+    keep.push({ t: now, usd: price });
+    fs.mkdirSync(path.dirname(SAMPLES), { recursive: true });
+    fs.writeFileSync(SAMPLES, JSON.stringify(keep));
+    log(`GHOST sample $${price}`);
+  } catch (e) { log('price sample failed:', e.message); }
+}
+
+async function maybePost() {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(FEED) || !wallet) return;
+  try {
+    const [[, answer, , updatedAt], minInterval, step, reporter] = await Promise.all([
+      pub.readContract({ address: FEED, abi: FEED_ABI, functionName: 'latestRoundData' }),
+      pub.readContract({ address: FEED, abi: FEED_ABI, functionName: 'minInterval' }),
+      pub.readContract({ address: FEED, abi: FEED_ABI, functionName: 'maxStepBps' }),
+      pub.readContract({ address: FEED, abi: FEED_ABI, functionName: 'reporter' }),
+    ]);
+    if (reporter.toLowerCase() !== account.address.toLowerCase()) return log('not the feed reporter:', account.address);
+    const chainNow = Number((await pub.getBlock()).timestamp);        // the contract checks block time
+    if (chainNow < Number(updatedAt) + Number(minInterval) + 120) return;
+    const now = Math.floor(Date.now() / 1000);
+    const recent = readSamples().filter(s => now - s.t <= DAY).map(s => s.usd).sort((a, b) => a - b);
+    if (recent.length < MIN_SAMPLES) return log(`only ${recent.length} price samples in 24h; not posting`);
+    const mid = recent.length >> 1;
+    const median = recent.length % 2 ? recent[mid] : (recent[mid - 1] + recent[mid]) / 2;
+    let target = BigInt(Math.round(median * 1e8));
+    const room = (answer * BigInt(Number(step) - 1)) / BigInt(10_000);   // one bp under the cap
+    if (target > answer + room) target = answer + room;
+    if (target < answer - room) target = answer - room;
+    if (target <= BigInt(0)) return;
+    const hash = await wallet.writeContract({ address: FEED, abi: FEED_ABI, functionName: 'post', args: [target] });
+    const rc = await pub.waitForTransactionReceipt({ hash });
+    const bal = await pub.getBalance({ address: account.address });
+    log(`posted GHOST $${Number(target) / 1e8} (median $${median}, ${recent.length} samples) tx ${hash} ${rc.status}; reporter ${formatEther(bal)} POL left`);
+    if (bal < BigInt(1e17)) log('WARNING: reporter is low on POL for gas');
+  } catch (e) { log('feed post failed:', e.shortMessage || e.message); }
+}
+
+async function poll() {
+  if (!SECRET) return;
+  try {
+    const r = await fetch(`http://127.0.0.1:${PORT}/api/subscriptions/ghost/poll`, {
+      method: 'POST', headers: { 'x-oracle-secret': SECRET }, signal: AbortSignal.timeout(60_000),
+    });
+    const b = await r.json().catch(() => ({}));
+    if (b.paid || b.errors) log('invoices:', JSON.stringify(b));
+  } catch (e) { log('invoice poll failed:', e.message); }
+}
+
+log(`ghost worker up; feed ${FEED || '(none)'}; reporter ${account?.address ?? '(no key, not posting)'}`);
+await sample();
+await maybePost();
+setInterval(poll, 60_000);
+setInterval(sample, 3600_000);
+setInterval(maybePost, 600_000);

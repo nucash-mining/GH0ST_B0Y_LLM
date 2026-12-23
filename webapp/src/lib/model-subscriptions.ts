@@ -40,6 +40,7 @@ export const MODEL_SUBS_ABI = parseAbi([
   'function EPOCH() view returns (uint256)',
   'function usdPrice() view returns (uint256)',
   'function modelActive(uint32) view returns (bool)',
+  'function coins(address) view returns (address feed, uint32 maxAge, uint8 decimals, uint8 feedDecimals, bool active)',
   'function activeUntil(address, uint32) view returns (uint64)',
   'function pools(uint256, address) view returns (uint128 providerPool, uint128 treasuryAmt, uint128 rootTotal, uint128 claimed, bytes32 root, uint64 rootPostedAt, bool closed, bool settled)',
 ]);
@@ -72,31 +73,26 @@ export async function readModelPurchase(txHash: `0x${string}`): Promise<ModelPur
 }
 
 /**
- * Mirror one on-chain purchase. The tx hash is a unique payment reference, so a purchase can be
- * redeemed once. A plan still inside its current period keeps its allowance; a new or lapsed
- * plan starts a fresh period. activeUntil always comes from the chain.
+ * Add `periods` paid months of `model` to a user, once per payment reference (`ref` is unique in
+ * Payment, so a purchase can be redeemed once). Months stack on any time already paid, whichever
+ * way it was paid (Polygon or native GHOST). A plan still inside its current period keeps its
+ * allowance; a new or lapsed plan starts a fresh period.
  */
-export async function grantModelPlan(userId: string, p: ModelPurchase, txHash: string) {
-  const model = MODEL_BY_ID[p.modelId];
-  if (!model) throw new Error(`Unknown model id ${p.modelId}`);
-  const until = new Date(Number(p.activeUntil) * 1000);
+export async function grantPlanPeriods(userId: string, model: string, periods: number, usd: number, method: string, ref: string) {
   const now = new Date();
   try {
     return await prisma.$transaction(async tx => {
       await tx.payment.create({
-        data: {
-          userId, amount: Number(p.usdValue) / 1e8, currency: 'USD', method: `polygon:${p.coin.toLowerCase()}`,
-          tokensAdded: MODEL_PLAN_CREDITS, status: 'completed', txHash: txHash.toLowerCase(),
-        },
+        data: { userId, amount: usd, currency: 'USD', method, tokensAdded: MODEL_PLAN_CREDITS, status: 'completed', txHash: ref },
       });
       const cur = await tx.modelPlan.findUnique({ where: { userId_model: { userId, model } } });
-      const inPeriod = cur && cur.periodEnd > now;
+      const base = cur && cur.activeUntil > now ? cur.activeUntil.getTime() : now.getTime();
+      const until = new Date(base + periods * PERIOD_MS);
+      const fresh = { creditsRemaining: MODEL_PLAN_CREDITS, periodEnd: new Date(Math.min(now.getTime() + PERIOD_MS, until.getTime())), activeUntil: until };
       const plan = await tx.modelPlan.upsert({
         where: { userId_model: { userId, model } },
-        create: { userId, model, creditsRemaining: MODEL_PLAN_CREDITS, periodEnd: new Date(Math.min(now.getTime() + PERIOD_MS, until.getTime())), activeUntil: until },
-        update: inPeriod
-          ? { activeUntil: until }
-          : { creditsRemaining: MODEL_PLAN_CREDITS, periodEnd: new Date(Math.min(now.getTime() + PERIOD_MS, until.getTime())), activeUntil: until },
+        create: { userId, model, ...fresh },
+        update: cur && cur.periodEnd > now ? { activeUntil: until } : fresh,
       });
       return { granted: true as const, model, plan };
     });
@@ -104,6 +100,13 @@ export async function grantModelPlan(userId: string, p: ModelPurchase, txHash: s
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') return { granted: false as const, model };
     throw err;
   }
+}
+
+/** Mirror one on-chain purchase; the tx hash is its payment reference. */
+export async function grantModelPlan(userId: string, p: ModelPurchase, txHash: string) {
+  const model = MODEL_BY_ID[p.modelId];
+  if (!model) throw new Error(`Unknown model id ${p.modelId}`);
+  return grantPlanPeriods(userId, model, p.periods, Number(p.usdValue) / 1e8, `polygon:${p.coin.toLowerCase()}`, txHash.toLowerCase());
 }
 
 /** Start the next 30-day period (fresh allowance) if the last one ended and the plan is still paid. */

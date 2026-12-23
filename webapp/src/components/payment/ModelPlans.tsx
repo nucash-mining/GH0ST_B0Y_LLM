@@ -20,14 +20,31 @@ const ERC20_ABI = parseAbi([
 ]);
 
 type Coin = { symbol: string; address: `0x${string}`; decimals: number; native: boolean };
+type Invoice = {
+  id: string; model: string; months: number; address: string; amount: string; received: string;
+  status: 'pending' | 'seen' | 'paid' | 'underpaid' | 'expired'; minConf: number; expiresAt: string; uri: string;
+};
 type Config = {
   live: boolean; address: `0x${string}` | null; chainId: number; coins: Coin[];
+  ghost: { enabled: boolean; price8?: string; minConf?: number };
   models: { id: number; name: string }[]; usdPerMonth: number; creditsPerMonth: number;
   plans: { model: string; creditsRemaining: number; periodEnd: string; activeUntil: string; active: boolean }[];
 };
 
 /** Prices move between quote and inclusion; allow 1% and the contract refunds/charges the exact amount. */
 const withSlippage = (x: bigint) => (x * BigInt(101)) / BigInt(100);
+
+const SAT = BigInt(100_000_000);
+/** Native GHOST for `months` at the feed price (8 decimals), rounded up: the oracle's and contract's formula. */
+const ghostQuote = (price8: bigint, usdPerMonth: number, months: number) =>
+  (BigInt(usdPerMonth * months) * SAT * SAT + price8 - BigInt(1)) / price8;
+const GHOST_STATUS: Record<Invoice['status'], string> = {
+  pending: 'Waiting for your payment',
+  seen: 'Payment seen, waiting for confirmations',
+  paid: 'Paid, plan active',
+  underpaid: 'Received less than the amount due; contact support for a refund or send the rest',
+  expired: 'Expired with no payment',
+};
 
 export function ModelPlans() {
   const { data: session } = useSession();
@@ -41,6 +58,7 @@ export function ModelPlans() {
   const [quote, setQuote] = useState<bigint | null>(null);
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [invoice, setInvoice] = useState<Invoice | null>(null);
   const client = usePublicClient({ chainId: cfg?.chainId ?? 137 });
 
   const load = useCallback(() => {
@@ -48,9 +66,31 @@ export function ModelPlans() {
   }, []);
   useEffect(load, [load, session?.user?.id]);
 
-  const coin = cfg?.coins[coinIdx];
+  // An unpaid GHOST invoice survives a reload.
+  useEffect(() => {
+    if (!session?.user?.id) return;
+    apiFetch('/api/subscriptions/ghost').then(r => r.ok ? r.json() : null)
+      .then(b => { if (b?.invoices?.[0]) setInvoice(b.invoices[0]); }).catch(() => {});
+  }, [session?.user?.id]);
+
+  // Poll the open invoice until it settles.
+  useEffect(() => {
+    if (!invoice || ['paid', 'expired'].includes(invoice.status)) return;
+    const t = setInterval(() => {
+      apiFetch(`/api/subscriptions/ghost?id=${invoice.id}`).then(r => r.ok ? r.json() : null).then(b => {
+        if (!b?.invoice) return;
+        setInvoice(b.invoice);
+        if (b.invoice.status === 'paid') load();
+      }).catch(() => {});
+    }, 15_000);
+    return () => clearInterval(t);
+  }, [invoice, load]);
+
+  const payGhost = !!cfg?.ghost.enabled && coinIdx === cfg.coins.length;
+  const coin = payGhost ? undefined : cfg?.coins[coinIdx];
   useEffect(() => {
     setQuote(null);
+    if (payGhost && cfg?.ghost.price8) { setQuote(ghostQuote(BigInt(cfg.ghost.price8), cfg.usdPerMonth, months)); return; }
     if (!cfg?.live || !cfg.address || !coin || !client) return;
     let stop = false;
     const read = () => client.readContract({ address: cfg.address!, abi: SUBS_ABI, functionName: 'quote', args: [coin.address, months] })
@@ -58,9 +98,28 @@ export function ModelPlans() {
     read();
     const t = setInterval(read, 30_000);
     return () => { stop = true; clearInterval(t); };
-  }, [cfg?.live, cfg?.address, coin, months, client]);
+  }, [cfg?.live, cfg?.address, cfg?.ghost.price8, cfg?.usdPerMonth, payGhost, coin, months, client]);
+
+  async function startGhostInvoice() {
+    if (!session?.user) return setMsg({ ok: false, text: 'Sign in first.' });
+    setMsg(null);
+    setBusy('Creating your GHOST address');
+    try {
+      const res = await apiFetch('/api/subscriptions/ghost', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modelId, months }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error ?? 'Could not create the GHOST invoice');
+      setInvoice(body.invoice);
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : 'Could not create the GHOST invoice' });
+    } finally {
+      setBusy('');
+    }
+  }
 
   async function subscribe() {
+    if (payGhost) return startGhostInvoice();
     if (!cfg?.address || !coin || !client || quote === null) return;
     if (!session?.user) return setMsg({ ok: false, text: 'Sign in with your wallet first.' });
     if (!address || address.toLowerCase() !== session.user.walletAddress?.toLowerCase()) {
@@ -128,9 +187,11 @@ export function ModelPlans() {
     <section>
       <h2 className="font-mono text-sm tracking-widest uppercase text-ghost-text mb-1">Model plans</h2>
       <p className="font-mono text-[11px] text-ghost-muted mb-4">
-        ${cfg.usdPerMonth} a month per model, paid on Polygon in USDC, USDT, DAI, POL or ETH. Each month gives{' '}
+        ${cfg.usdPerMonth} a month per model, paid on Polygon in {cfg.coins.map(c => c.symbol).join(', ')}
+        {cfg.ghost.enabled ? ', or in GHOST on its own chain' : ''}. Each month gives{' '}
         {cfg.creditsPerMonth.toLocaleString()} credits for that model; use beyond that comes from your credit balance.
-        The price is set on-chain from Chainlink, and at least 70% of every payment goes to the people whose hardware runs the model.
+        Prices are set on-chain (Chainlink, and a capped feed for GHOST), and at least 70% of every payment goes to the
+        people whose hardware runs the model.
       </p>
       <GlowCard glow="cyan">
         {!cfg.live ? (
@@ -150,6 +211,7 @@ export function ModelPlans() {
                 <select value={coinIdx} onChange={e => setCoinIdx(Number(e.target.value))}
                   className="w-full bg-ghost-darker border border-ghost-border rounded-lg px-3 py-2 text-ghost-text">
                   {cfg.coins.map((c, i) => <option key={c.symbol} value={i}>{c.symbol}</option>)}
+                  {cfg.ghost.enabled && <option value={cfg.coins.length}>GHOST (mainnet)</option>}
                 </select>
               </label>
               <label className="space-y-1">
@@ -163,7 +225,7 @@ export function ModelPlans() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="font-mono text-sm text-ghost-text">
                 {quote === null ? 'Getting price…'
-                  : <>{Number(formatUnits(quote, coin!.decimals)).toLocaleString(undefined, { maximumFractionDigits: coin!.decimals > 6 ? 6 : 2 })} {coin!.symbol}
+                  : <>{Number(formatUnits(quote, payGhost ? 8 : coin!.decimals)).toLocaleString(undefined, { maximumFractionDigits: payGhost || coin!.decimals > 6 ? 6 : 2 })} {payGhost ? 'GHOST' : coin!.symbol}
                     <span className="text-ghost-muted"> = ${cfg.usdPerMonth * months} for {months} month{months > 1 ? 's' : ''} of {modelName}</span></>}
               </p>
               <Button onClick={subscribe} loading={!!busy} disabled={quote === null}>
@@ -173,6 +235,29 @@ export function ModelPlans() {
           </div>
         )}
         {msg && <p className={`mt-3 font-mono text-xs ${msg.ok ? 'text-ghost-green' : 'text-ghost-red'}`}>{msg.text}</p>}
+        {invoice && (
+          <div className="mt-4 border-t border-ghost-border pt-3 space-y-2 font-mono text-xs">
+            <p className="text-ghost-text">
+              {invoice.status === 'paid' ? 'GHOST payment received' : <>Send exactly <span className="text-ghost-cyan">{invoice.amount} GHOST</span> to</>}
+              {' '}for {invoice.months} month{invoice.months > 1 ? 's' : ''} of {invoice.model}
+            </p>
+            {invoice.status !== 'paid' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <code className="break-all bg-ghost-darker border border-ghost-border rounded px-2 py-1 text-ghost-text">{invoice.address}</code>
+                <button type="button" className="text-ghost-cyan underline" onClick={() => navigator.clipboard?.writeText(invoice.address)}>Copy address</button>
+                <button type="button" className="text-ghost-cyan underline" onClick={() => navigator.clipboard?.writeText(invoice.amount)}>Copy amount</button>
+              </div>
+            )}
+            <p className={invoice.status === 'paid' ? 'text-ghost-green' : invoice.status === 'underpaid' ? 'text-ghost-red' : 'text-ghost-muted'}>
+              {GHOST_STATUS[invoice.status]}
+              {invoice.status === 'seen' && ` (${invoice.received} GHOST, needs ${invoice.minConf} confirmations)`}
+              {invoice.status === 'pending' && `. Send before ${new Date(invoice.expiresAt).toLocaleTimeString()}; after that the amount is re-priced.`}
+            </p>
+            {['paid', 'expired'].includes(invoice.status) && (
+              <button type="button" className="text-ghost-muted underline" onClick={() => setInvoice(null)}>Dismiss</button>
+            )}
+          </div>
+        )}
         {cfg.plans.length > 0 && (
           <div className="mt-4 border-t border-ghost-border pt-3 space-y-1 font-mono text-xs">
             {cfg.plans.map(p => (

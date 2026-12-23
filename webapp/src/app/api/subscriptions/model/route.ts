@@ -2,18 +2,47 @@ import { NextRequest } from 'next/server';
 import { getSession } from '@/lib/session';
 import { prisma } from '@/lib/prisma';
 import {
-  MODEL_SUBS_ADDRESS, MODEL_BY_ID, MODEL_PLAN_CREDITS, modelSubsEnabled, readModelPurchase, grantModelPlan, refreshModelPlan,
+  MODEL_SUBS_ADDRESS, MODEL_SUBS_ABI, MODEL_BY_ID, MODEL_PLAN_CREDITS, modelSubsEnabled, readModelPurchase, grantModelPlan,
+  refreshModelPlan, polygonClient,
 } from '@/lib/model-subscriptions';
 import { MODEL_SUBS_CHAIN_ID, MODEL_SUBS_COINS } from '@/lib/model-subs-config';
+import { ghostPayEnabled, ghostPrice, GHOST_MIN_CONF } from '@/lib/ghost-pay';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+type Coin = (typeof MODEL_SUBS_COINS)[number];
+let activeCache: { at: number; coins: Coin[] } | null = null;
+
+/** The configured coins the contract has active right now (cached for 5 minutes). */
+async function activeCoins(): Promise<Coin[]> {
+  if (!modelSubsEnabled()) return [...MODEL_SUBS_COINS];
+  if (activeCache && Date.now() - activeCache.at < 300_000) return activeCache.coins;
+  try {
+    const flags = await Promise.all(MODEL_SUBS_COINS.map(c => polygonClient.readContract({
+      address: MODEL_SUBS_ADDRESS as `0x${string}`, abi: MODEL_SUBS_ABI, functionName: 'coins', args: [c.address],
+    }).then(r => r[4]).catch(() => false)));
+    const coins = MODEL_SUBS_COINS.filter((_, i) => flags[i]);
+    activeCache = { at: Date.now(), coins };
+    return coins;
+  } catch {
+    return activeCache?.coins ?? MODEL_SUBS_COINS.filter(c => c.symbol !== 'wGHOST');
+  }
+}
+
+/** Native GHOST: on when the node and the price feed are set up and the price is fresh. */
+async function ghostConfig() {
+  if (!ghostPayEnabled()) return { enabled: false };
+  const price8 = await ghostPrice().catch(() => null);
+  return price8 ? { enabled: true, price8: price8.toString(), minConf: GHOST_MIN_CONF } : { enabled: false };
+}
+
 /** GET — purchase settings (public) and, when signed in, the user's per-model plans. */
 export async function GET(req: NextRequest) {
+  const [coins, ghost] = await Promise.all([activeCoins(), ghostConfig()]);
   const config = {
     live: modelSubsEnabled(), address: MODEL_SUBS_ADDRESS || null, chainId: MODEL_SUBS_CHAIN_ID,
-    coins: MODEL_SUBS_COINS, models: Object.entries(MODEL_BY_ID).map(([id, name]) => ({ id: Number(id), name })),
+    coins, ghost, models: Object.entries(MODEL_BY_ID).map(([id, name]) => ({ id: Number(id), name })),
     usdPerMonth: 5, creditsPerMonth: MODEL_PLAN_CREDITS,
   };
   const session = await getSession(req);

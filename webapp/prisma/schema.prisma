@@ -301,3 +301,26 @@ model ModelPlan {
   @@unique([userId, model])
   @@index([userId])
 }
+
+// A model plan paid in native GHOST: a one-time address on the oracle's GHOST wallet. The amount
+// is locked from the capped GHOST/USD feed when the invoice is made. payInTx records the wGHOST
+// subscribe() that moved this payment into ModelSubscriptions, so hosts are paid on Polygon.
+model GhostInvoice {
+  id          String    @id @default(cuid())
+  userId      String
+  model       String
+  months      Int
+  address     String    @unique
+  amountSat   BigInt
+  price8      BigInt
+  receivedSat BigInt    @default(0)
+  status      String    @default("pending") // pending | seen | paid | underpaid | expired
+  seenAt      DateTime?
+  paidAt      DateTime?
+  payInTx     String?
+  createdAt   DateTime  @default(now())
+  expiresAt   DateTime
+
+  @@index([userId])
+  @@index([status])
+}
