@@ -17,8 +17,13 @@ const STEP: Record<ModelUpgrade['status'], { label: string; cls: string; hint: (
   listed: { label: '$5 plan', cls: 'text-ghost-green border-ghost-green/40 bg-ghost-green/10', hint: () => 'Has a monthly plan' },
   eligible: { label: 'ready for a plan', cls: 'text-ghost-cyan border-ghost-cyan/40 bg-ghost-cyan/10', hint: (_m, h) => `Verified hosts ran it ${h}+ hours this week` },
   growing: { label: 'serving', cls: 'text-ghost-purple border-ghost-purple/40 bg-ghost-purple/10', hint: (m, h) => `In chat; ${m.verifiedHours7d} of ${h} verified host-hours this week for a plan` },
-  'needs-reference': { label: 'needs a reference', cls: 'text-[#ffb020] border-[#ffb020]/40 bg-[#ffb020]/10', hint: m => `${m.hostsFit} host${m.hostsFit === 1 ? '' : 's'} can run it; the network has no machine big enough to verify it yet` },
-  'needs-hosts': { label: 'needs hosts', cls: 'text-ghost-muted border-ghost-border', hint: m => m.verifiable ? `Hosts with ${m.vramGb} GB of GPU memory are asked to run it` : `Needs hosts with ${m.vramGb} GB of GPU memory, and a machine to verify it` },
+  'needs-reference': { label: 'needs a reference', cls: 'text-[#ffb020] border-[#ffb020]/40 bg-[#ffb020]/10', hint: m => `${m.hostsFit} host${m.hostsFit === 1 ? '' : 's'} can run it, but the network can't verify it yet` },
+  'needs-hosts': {
+    label: 'needs hosts', cls: 'text-ghost-muted border-ghost-border',
+    hint: m => !m.verifiable ? `Needs hosts with ${m.vramGb} GB of GPU memory, and a machine to verify it`
+      : m.hostsFit > 0 ? `Can be verified; ${m.hostsFit} host${m.hostsFit === 1 ? '' : 's'} could run it, none serve it yet`
+      : `Can be verified; needs hosts with ${m.vramGb} GB of GPU memory`,
+  },
 };
 
 /** How close the network is to offering each bigger model, and (for the contract owner) listing it for $5 plans. */
