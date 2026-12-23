@@ -21,7 +21,7 @@ import { CREDITS_PER_USD } from './billing';
 import { merkle } from './watt-subscriptions';
 
 export const MODEL_SUBS_ADDRESS = (process.env.MODEL_SUBS_ADDRESS || process.env.NEXT_PUBLIC_MODEL_SUBS_ADDRESS || '') as `0x${string}` | '';
-const RPC = process.env.MODEL_SUBS_RPC || 'https://polygon-bor-rpc.publicnode.com';
+const RPC = process.env.MODEL_SUBS_RPC || 'https://polygon.drpc.org';
 const ROOTS_DIR = process.env.MODEL_ROOTS_DIR || path.join(process.cwd(), '.model-roots');
 const PERIOD_MS = 30 * 24 * 3600_000;
 
