@@ -4,10 +4,11 @@ import { WORK_SHARE } from './payout';
 import { recordJob } from './genesis-ledger';
 import { nodeAllocation } from './market';
 import { randomUUID } from 'node:crypto';
+import { refreshModelPlan, modelPlanCredits } from './model-subscriptions';
 
 /**
  * Charge a user for one completed request and pay the node that served it.
- * Subscription allowance is used first, then the credit balance.
+ * A paid plan for this model is used first, then the subscription allowance, then the credit balance.
  * The provider share (PROVIDER_SHARE × list price, however the user paid) is split:
  * WORK_SHARE goes to the serving node now; the rest is pooled and paid hourly to every node
  * keeping hardware online, by contribution and scarcity (see payout.ts).
@@ -23,14 +24,28 @@ export async function chargeUsage(opts: {
   via?: 'stream' | 'queue';
 }): Promise<Charge & { paidBy: string }> {
   const charge = priceUsage(opts.model, opts.inputTokens, opts.outputTokens);
+  // Start a new 30-day period of a per-model plan first if one is due (outside the transaction).
+  const modelPlan = await refreshModelPlan(opts.userId, opts.model).catch(() => null);
 
   const paidBy = await prisma.$transaction(async tx => {
     let remaining = charge.credits;
     let fromSub = 0;
+    let fromPlan = 0;
+
+    const now = new Date();
+    if (modelPlan && modelPlan.activeUntil > now && modelPlan.periodEnd > now && modelPlan.creditsRemaining > 0) {
+      fromPlan = Math.min(modelPlan.creditsRemaining, remaining);
+      const res = await tx.modelPlan.updateMany({
+        where: { id: modelPlan.id, creditsRemaining: { gte: fromPlan } },
+        data: { creditsRemaining: { decrement: fromPlan } },
+      });
+      if (res.count === 0) fromPlan = 0;
+      remaining -= fromPlan;
+    }
 
     const sub = await tx.subscription.findUnique({ where: { userId: opts.userId } });
     const subActive = sub && sub.status === 'active' && (!sub.periodEnd || sub.periodEnd > new Date());
-    if (subActive && sub.creditsRemaining > 0) {
+    if (remaining > 0 && subActive && sub.creditsRemaining > 0) {
       fromSub = Math.min(sub.creditsRemaining, remaining);
       // Conditional decrement so two concurrent requests can't overdraw the allowance.
       const res = await tx.subscription.updateMany({
@@ -48,7 +63,8 @@ export async function chargeUsage(opts: {
       });
     }
 
-    const paidBy = fromSub === 0 ? 'balance' : remaining === 0 ? 'subscription' : 'mixed';
+    const parts = [fromPlan > 0 && 'model-plan', fromSub > 0 && 'subscription', remaining > 0 && 'balance'].filter(Boolean);
+    const paidBy = parts.length === 1 ? String(parts[0]) : parts.length === 0 ? 'balance' : 'mixed';
     await tx.usageLog.create({
       data: {
         userId: opts.userId,
@@ -97,12 +113,13 @@ export async function chargeUsage(opts: {
   return { ...charge, paidBy };
 }
 
-/** Credits a user can spend right now: subscription allowance + balance. */
-export async function spendableCredits(userId: string): Promise<number> {
-  const [bal, sub] = await Promise.all([
+/** Credits a user can spend right now: this model's plan allowance + subscription allowance + balance. */
+export async function spendableCredits(userId: string, model?: string): Promise<number> {
+  const [bal, sub, plan] = await Promise.all([
     prisma.tokenBalance.findUnique({ where: { userId } }),
     prisma.subscription.findUnique({ where: { userId } }),
+    model ? modelPlanCredits(userId, model) : Promise.resolve(0),
   ]);
   const subOk = sub && sub.status === 'active' && (!sub.periodEnd || sub.periodEnd > new Date());
-  return (bal?.balance ?? 0) + (subOk ? sub.creditsRemaining : 0);
+  return (bal?.balance ?? 0) + (subOk ? sub.creditsRemaining : 0) + plan;
 }

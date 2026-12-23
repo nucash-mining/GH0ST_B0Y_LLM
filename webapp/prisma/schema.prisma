@@ -8,20 +8,20 @@ datasource db {
 }
 
 model User {
-  id            String    @id @default(cuid())
-  email         String?   @unique
-  walletAddress String?   @unique
+  id            String   @id @default(cuid())
+  email         String?  @unique
+  walletAddress String?  @unique
   name          String?
-  privateMode   Boolean   @default(false)  // wallet-encrypted vault; oracle keeps no chat content
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  privateMode   Boolean  @default(false) // wallet-encrypted vault; oracle keeps no chat content
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
-  accounts      Account[]
-  sessions      Session[]
-  tokenBalance  TokenBalance?
-  subscription  Subscription?
-  usageLogs     UsageLog[]
-  payments      Payment[]
+  accounts     Account[]
+  sessions     Session[]
+  tokenBalance TokenBalance?
+  subscription Subscription?
+  usageLogs    UsageLog[]
+  payments     Payment[]
 }
 
 model Account {
@@ -74,7 +74,7 @@ model Subscription {
   plan                 String
   status               String    @default("active")
   tokensPerMonth       Int
-  creditsRemaining     Int       @default(0)   // allowance left this period
+  creditsRemaining     Int       @default(0) // allowance left this period
   periodEnd            DateTime?
   priceUsd             Float     @default(0)
   startDate            DateTime  @default(now())
@@ -86,18 +86,18 @@ model Subscription {
 }
 
 model UsageLog {
-  id         String   @id @default(cuid())
-  userId     String
-  tokensUsed Int
-  model      String
-  prompt     String?
-  inputTokens  Int?
-  outputTokens Int?
-  costUsd      Float?   // list price of this request (see lib/billing.ts)
+  id             String   @id @default(cuid())
+  userId         String
+  tokensUsed     Int
+  model          String
+  prompt         String?
+  inputTokens    Int?
+  outputTokens   Int?
+  costUsd        Float? // list price of this request (see lib/billing.ts)
   creditsCharged Int?
-  paidBy       String?  // subscription | balance | mixed
-  private      Boolean  @default(false)
-  createdAt  DateTime @default(now())
+  paidBy         String? // subscription | balance | mixed
+  private        Boolean  @default(false)
+  createdAt      DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
@@ -110,51 +110,51 @@ model Payment {
   method      String
   tokensAdded Int
   status      String   @default("pending")
-  externalId  String?  @unique   // Stripe session/invoice id — makes webhook retries idempotent
-  txHash      String?  @unique   // one credit grant per on-chain payment
+  externalId  String?  @unique // Stripe session/invoice id — makes webhook retries idempotent
+  txHash      String?  @unique // one credit grant per on-chain payment
   createdAt   DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model Node {
-  id                  String    @id @default(cuid())
-  operatorEmail       String    @unique
-  walletAddress       String?
-  ollamaUrl           String
-  peerUrl             String?   // direct inter-node URL (host:port of agent RPC)
-  name                String
-  nodeType            String    @default("pc")       // pc | dgx_air | rpc_worker
-  status              String    @default("pending")  // pending | active | suspended
-  approved            Boolean   @default(false)
-  gpuModel            String?
-  cpuModel            String?
-  vramGb              Int?
-  ramGb               Int?
-  storageGb           Int?
-  resources           String[]  // gpu | cpu | ram | storage | bandwidth | relay
-  modelsLoaded        String[]
-  tokensServed        Int       @default(0)
-  agentToken          String?   @unique
-  lastHeartbeat       DateTime?
-  createdAt           DateTime  @default(now())
-  updatedAt           DateTime  @updatedAt
+  id            String    @id @default(cuid())
+  operatorEmail String    @unique
+  walletAddress String?
+  ollamaUrl     String
+  peerUrl       String? // direct inter-node URL (host:port of agent RPC)
+  name          String
+  nodeType      String    @default("pc") // pc | dgx_air | rpc_worker
+  status        String    @default("pending") // pending | active | suspended
+  approved      Boolean   @default(false)
+  gpuModel      String?
+  cpuModel      String?
+  vramGb        Int?
+  ramGb         Int?
+  storageGb     Int?
+  resources     String[] // gpu | cpu | ram | storage | bandwidth | relay
+  modelsLoaded  String[]
+  tokensServed  Int       @default(0)
+  agentToken    String?   @unique
+  lastHeartbeat DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 
   // on-chain fields
-  chainRegistered     Boolean   @default(false)
-  chainAddress        String?   // wallet address used on ComputeRegistry contract
-  chainTxHash         String?   // registration tx hash
+  chainRegistered Boolean @default(false)
+  chainAddress    String? // wallet address used on ComputeRegistry contract
+  chainTxHash     String? // registration tx hash
 
   // hardware verification
-  hardwareFingerprint String?   // keccak256(gpu+cpu+disk) reported by agent
-  benchmarkScore      Int?      // tokens/sec × 100
+  hardwareFingerprint String? // keccak256(gpu+cpu+disk) reported by agent
+  benchmarkScore      Int? // tokens/sec × 100
   agentVersion        String?
 
   // provider allocation (how much of each component is shared) — see lib/hardware-pricing.ts
-  allocation          Json?     // { vram, cpu, ram, storage, bandwidth }
-  hoursPerDay         Int       @default(24)
+  allocation  Json? // { vram, cpu, ram, storage, bandwidth }
+  hoursPerDay Int   @default(24)
 
-  earnings NodeEarning[]
+  earnings    NodeEarning[]
   clusterJobs ComputeClusterNode[]
 }
 
@@ -169,12 +169,12 @@ model ComputeCluster {
 }
 
 model ComputeClusterNode {
-  id        String @id @default(cuid())
-  clusterId String
-  nodeId    String
-  layerStart Int?  // for future tensor-parallel sharding
-  layerEnd   Int?
-  tokensServed Int @default(0)
+  id           String @id @default(cuid())
+  clusterId    String
+  nodeId       String
+  layerStart   Int? // for future tensor-parallel sharding
+  layerEnd     Int?
+  tokensServed Int    @default(0)
 
   cluster ComputeCluster @relation(fields: [clusterId], references: [id], onDelete: Cascade)
   node    Node           @relation(fields: [nodeId], references: [id], onDelete: Cascade)
@@ -185,12 +185,12 @@ model ComputeClusterNode {
 model NodeEarning {
   id         String    @id @default(cuid())
   nodeId     String
-  userId     String    // "network" for availability pay
-  tokens     Int       // tokens served (0 for availability pay)
+  userId     String // "network" for availability pay
+  tokens     Int // tokens served (0 for availability pay)
   usdValue   Float
   kind       String    @default("work") // work = served a job · availability = hourly share for hardware kept online
-  credits    Int       @default(0)      // usdValue in credits (the token unit users pay in)
-  epochStart DateTime?                  // availability pay: the hour it settles
+  credits    Int       @default(0) // usdValue in credits (the token unit users pay in)
+  epochStart DateTime? // availability pay: the hour it settles
   createdAt  DateTime  @default(now())
 
   node Node @relation(fields: [nodeId], references: [id], onDelete: Cascade)
@@ -210,7 +210,7 @@ model NodeUptime {
   ramSec       Float    @default(0)
   storageSec   Float    @default(0)
   bandwidthSec Float    @default(0)
-  servingSec   Float    @default(0)   // seconds the node could serve a model it passed an audit for
+  servingSec   Float    @default(0) // seconds the node could serve a model it passed an audit for
   updatedAt    DateTime @updatedAt
 
   @@unique([nodeId, epochStart])
@@ -229,21 +229,21 @@ model PayoutEpoch {
 }
 
 model InferenceJob {
-  id          String    @id @default(cuid())
-  userId      String
-  nodeId      String?
-  messages    Json
-  model       String    @default("llama3.2")
-  status      String    @default("pending") // pending | processing | completed | failed
-  result      String?
-  tokensUsed  Int?
-  private     Boolean   @default(false)  // content wiped once delivered
-  targetNodeId String?                   // own-node-only routing
-  options     Json?                     // Ollama decoding options (temperature, seed, top_k, top_p, num_predict)
-  audit       Boolean   @default(false) // hidden model-verification probe: never billed or paid
-  createdAt   DateTime  @default(now())
-  claimedAt   DateTime?
-  completedAt DateTime?
+  id           String    @id @default(cuid())
+  userId       String
+  nodeId       String?
+  messages     Json
+  model        String    @default("llama3.2")
+  status       String    @default("pending") // pending | processing | completed | failed
+  result       String?
+  tokensUsed   Int?
+  private      Boolean   @default(false) // content wiped once delivered
+  targetNodeId String? // own-node-only routing
+  options      Json? // Ollama decoding options (temperature, seed, top_k, top_p, num_predict)
+  audit        Boolean   @default(false) // hidden model-verification probe: never billed or paid
+  createdAt    DateTime  @default(now())
+  claimedAt    DateTime?
+  completedAt  DateTime?
 }
 
 model NodeApplication {
@@ -251,7 +251,7 @@ model NodeApplication {
   email         String   @unique
   walletAddress String?
   motivation    String?
-  status        String   @default("pending")  // pending | approved | denied
+  status        String   @default("pending") // pending | approved | denied
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 }
@@ -262,7 +262,7 @@ model ModelAudit {
   nodeId     String
   model      String
   status     String    @default("running") // running | passed | failed | expired
-  probes     Json      // [{ jobId, expect }]
+  probes     Json // [{ jobId, expect }]
   agreed     Int?
   total      Int
   score      Float?
@@ -278,11 +278,26 @@ model NodeModelVerification {
   id         String   @id @default(cuid())
   nodeId     String
   model      String
-  status     String   // verified | failed
+  status     String // verified | failed
   score      Float
   checkedAt  DateTime
   failStreak Int      @default(0)
 
   @@unique([nodeId, model])
   @@index([nodeId])
+}
+
+// A paid per-model plan from the ModelSubscriptions contract (Polygon). Each 30-day period
+// gives `MODEL_PLAN_CREDITS` to spend on that model only; activeUntil mirrors the chain.
+model ModelPlan {
+  id               String   @id @default(cuid())
+  userId           String
+  model            String
+  creditsRemaining Int      @default(0)
+  periodEnd        DateTime
+  activeUntil      DateTime
+  updatedAt        DateTime @updatedAt
+
+  @@unique([userId, model])
+  @@index([userId])
 }

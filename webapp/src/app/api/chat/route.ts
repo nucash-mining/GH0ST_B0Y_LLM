@@ -61,7 +61,7 @@ export async function POST(req: NextRequest) {
 
   const inputTokens = messages.reduce((a, m) => a + estimateTokens(m.content), 0);
   const needed = priceUsage(model, inputTokens, RESERVED_OUTPUT_TOKENS).credits;
-  if ((await spendableCredits(userId)) < needed) {
+  if ((await spendableCredits(userId, model)) < needed) {
     return Response.json({ error: 'Insufficient credits', needed }, { status: 402 });
   }
 

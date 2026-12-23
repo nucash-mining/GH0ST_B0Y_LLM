@@ -10,6 +10,7 @@ import { useSession } from '@/lib/client-session';
 import { GlowCard } from '@/components/ui/GlowCard';
 import { Button } from '@/components/ui/Button';
 import { CryptoPayment } from '@/components/payment/CryptoPayment';
+import { ModelPlans } from '@/components/payment/ModelPlans';
 import {
   CREDITS_PER_USD, MODEL_TIERS, PLANS, PROVIDER_SHARE, maxIncludedUsd, planCredits, type Plan,
 } from '@/lib/billing';
@@ -145,6 +146,8 @@ export default function PricingPage() {
           </table>
         </div>
       </section>
+
+      <ModelPlans />
 
       {/* Plans */}
       <section>
