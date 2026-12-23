@@ -130,6 +130,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"version": appVersion, "hardware": h.hw, "sharing": h.sharing, "status": h.status, "error": h.lastError,
 		"nodeId": h.nodeID, "lastBeat": h.lastBeat, "assigned": h.assigned, "recommended": h.recommend,
+		"upgrades": h.upgrades, "hardwareGrew": h.hwGrew,
 		"ollama":     map[string]any{"running": h.ollamaUp, "installed": FindBinary() != "" || h.ollamaUp, "version": h.ollamaVer, "url": h.cfg.OllamaURL, "models": h.models},
 		"currentJob": h.currentJob, "pulls": pulls, "jobs": recent, "logs": logs,
 		"me": h.me, "meError": h.meErr, "meAt": h.meAt,
@@ -157,6 +158,7 @@ func (s *Server) setConfig(w http.ResponseWriter, r *http.Request) {
 		HoursPerDay *int        `json:"hoursPerDay"`
 		KwhPrice    *float64    `json:"kwhPrice"`
 		AutoPull    *bool       `json:"autoPull"`
+		AckHardware bool        `json:"ackHardware"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
@@ -210,6 +212,9 @@ func (s *Server) setConfig(w http.ResponseWriter, r *http.Request) {
 	if err := c.save(); err != nil {
 		http.Error(w, "could not save settings: "+err.Error(), http.StatusInternalServerError)
 		return
+	}
+	if in.AckHardware {
+		s.host.AckHardware()
 	}
 	if restart && s.host.sharing {
 		go func() { s.host.Stop(); _ = s.host.Start() }()

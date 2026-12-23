@@ -102,9 +102,7 @@ export async function grantPlanPeriods(userId: string, model: string, periods: n
 }
 
 /** Mirror one on-chain purchase; the tx hash is its payment reference. */
-export async function grantModelPlan(userId: string, p: ModelPurchase, txHash: string) {
-  const model = MODEL_BY_ID[p.modelId];
-  if (!model) throw new Error(`Unknown model id ${p.modelId}`);
+export async function grantModelPlan(userId: string, p: ModelPurchase, txHash: string, model: string) {
   return grantPlanPeriods(userId, model, p.periods, Number(p.usdValue) / 1e8, `polygon:${p.coin.toLowerCase()}`, txHash.toLowerCase());
 }
 

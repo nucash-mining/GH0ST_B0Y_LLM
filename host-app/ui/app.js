@@ -100,6 +100,13 @@
     } catch (e) { $('allocMsg').textContent = e.message; }
   };
   $('allocSuggest').onclick = () => { renderAlloc(S.suggested); allocDirty = true; };
+  $('hwShare').onclick = async () => {
+    try {
+      await api('/api/config', { allocation: S.suggested, ackHardware: true });
+      allocDirty = false; banner('Shared. The network will recommend models for the new hardware at the next heartbeat.', true); refresh();
+    } catch (e) { banner(e.message); }
+  };
+  $('hwLater').onclick = async () => { await api('/api/config', { ackHardware: true }).catch(() => {}); refresh(); };
   for (const id of ['hours', 'kwh', 'autoPull']) $(id).addEventListener('input', () => { prefsDirty = true; });
 
   function render() {
@@ -167,6 +174,13 @@
       tb.append(tr(name + (rec ? ' (recommended)' : ''), m ? fmtGb(m.size) : '', status, action));
     }
     if (!names.length) tb.append(tr('No models yet. Start sharing once and the network recommends models for your hardware.', '', '', ''));
+    const up = s.upgrades || [];
+    $('upgrades').hidden = !up.length;
+    $('upgrades').replaceChildren(
+      `What you share could also run ${up.join(', ')}. The network asks hosts to download these once it can verify them, so there is nothing to do yet. `,
+      el('a', { href: '#', 'data-open': 'https://llm.wattxchange.app/docs/hosting#bigger', text: 'How the network moves up' }));
+    $('hwgrew').hidden = !s.hardwareGrew;
+    if (s.hardwareGrew) $('hwgrewText').textContent = `Since you last chose what to share: ${s.hardwareGrew}.`;
 
     if (!allocDirty) renderAlloc(s.config.allocation || s.suggested);
     if (!prefsDirty) { $('hours').value = s.config.hoursPerDay; $('kwh').value = s.config.kwhPrice; $('autoPull').checked = !!s.config.autoPull; }

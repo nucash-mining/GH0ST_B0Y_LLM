@@ -83,6 +83,7 @@ type BeatResp struct {
 	NodeID            string     `json:"nodeId"`
 	Allocation        Allocation `json:"allocation"`
 	RecommendedModels []string   `json:"recommendedModels"`
+	UpgradeModels     []string   `json:"upgradeModels"` // bigger models this allocation could run once the network can verify them
 	HoursPerDay       int        `json:"hoursPerDay"`
 	ModelsLoaded      []string   `json:"modelsLoaded"`
 }

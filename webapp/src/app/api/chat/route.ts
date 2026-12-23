@@ -43,7 +43,13 @@ export async function POST(req: NextRequest) {
   if (!rawMessages.length) return Response.json({ error: 'No messages provided' }, { status: 400 });
 
   // "auto" (or nothing) = the best model the online hardware can run smoothly right now
-  let model: string = await resolveModelName(body.model);
+  // Plan subscribers on "auto" stay on a model their plan covers.
+  const now = new Date();
+  const plans = await prisma.modelPlan.findMany({
+    where: { userId, activeUntil: { gt: now }, periodEnd: { gt: now }, creditsRemaining: { gt: 0 } },
+    select: { model: true },
+  }).catch(() => [] as { model: string }[]);
+  let model: string = await resolveModelName(body.model, plans.map(p => p.model));
   // Account-level private mode overrides the per-request flag.
   const account = await prisma.user.findUnique({ where: { id: userId }, select: { privateMode: true } });
   const isPrivate = !!body.private || !!account?.privateMode;

@@ -5,6 +5,12 @@ import { LADDER, fitOn, type LadderModel } from './model-ladder';
 
 const ONLINE_WINDOW_MS = 5 * 60 * 1000;
 const CACHE_MS = 15_000;
+/**
+ * "auto" moves up to a bigger model once at least this many verified hosts are free to run it,
+ * so the network upgrades as stronger hardware joins without queueing everyone on one machine.
+ * 0 disables upgrading (auto then stays on OLLAMA_DEFAULT_MODEL whenever it has a free host).
+ */
+const AUTO_UPGRADE_MIN_IDLE = Number(process.env.AUTO_UPGRADE_MIN_IDLE ?? 2);
 
 export type ModelStatus = 'ready' | 'available' | 'cluster' | 'unavailable';
 
@@ -100,10 +106,16 @@ export async function getNetworkModels(): Promise<NetworkModels> {
   // The operator's default (OLLAMA_DEFAULT_MODEL) wins whenever a free node has it loaded.
   const preferredId = process.env.OLLAMA_DEFAULT_MODEL?.trim();
   const preferred = models.find(m => m.id === preferredId && m.status === 'ready' && m.nodesIdle > 0);
+  const upgrade = AUTO_UPGRADE_MIN_IDLE > 0
+    ? byQuality.find(m => m.status === 'ready' && m.nodesIdle >= AUTO_UPGRADE_MIN_IDLE && m.quality > (preferred?.quality ?? 0))
+    : undefined;
   const idle = byQuality.find(m => m.status === 'ready' && m.nodesIdle > 0);
   const loaded = byQuality.find(m => m.status === 'ready');
-  const auto = preferred?.id ?? idle?.id ?? loaded?.id ?? null;
-  const autoReason = preferred
+  const pick = upgrade ?? preferred;
+  const auto = pick?.id ?? idle?.id ?? loaded?.id ?? null;
+  const autoReason = upgrade
+    ? `${upgrade.label}: the network has ${upgrade.nodesIdle} free hosts for this bigger model`
+    : preferred
     ? `${preferred.label}: network default, free node ready`
     : idle
     ? `${idle.label}: best model with a free node right now`
@@ -122,9 +134,17 @@ export async function getNetworkModels(): Promise<NetworkModels> {
   return data;
 }
 
-/** Resolve a requested model name: "auto"/empty → the best model available right now. */
-export async function resolveModelName(requested: string | undefined | null): Promise<string> {
+/**
+ * Resolve a requested model name: "auto"/empty → the best model available right now. A subscriber
+ * with model plans gets their best plan model that a host can serve, so an upgrade of "auto" never
+ * moves them off the model they paid for.
+ */
+export async function resolveModelName(requested: string | undefined | null, planModels: string[] = []): Promise<string> {
   if (requested && requested !== 'auto') return requested;
   const net = await getNetworkModels();
+  if (planModels.length) {
+    const ready = net.models.filter(m => m.status === 'ready' && planModels.includes(m.id)).sort((a, b) => b.quality - a.quality);
+    if (ready[0]) return ready[0].id;
+  }
   return net.auto ?? process.env.OLLAMA_DEFAULT_MODEL ?? 'qwen2.5:7b';
 }

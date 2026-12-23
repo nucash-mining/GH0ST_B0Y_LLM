@@ -50,7 +50,7 @@ export default function HostingDocs() {
           prices are set so that hosting pays more than the electricity it uses.
         </P>
         <nav className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs">
-          {[['app', 'The app'], ['jobs', 'Jobs'], ['counting', 'Counting work'], ['payouts', 'Plan payouts'], ['timeline', 'Timeline'],
+          {[['app', 'The app'], ['jobs', 'Jobs'], ['bigger', 'Bigger models'], ['counting', 'Counting work'], ['payouts', 'Plan payouts'], ['timeline', 'Timeline'],
             ['credits', 'Credit payouts'], ['pricing', 'Pricing'], ['fairness', 'Fairness'], ['trust', 'What you trust'], ['faq', 'FAQ']]
             .map(([id, label]) => <a key={id} href={`#${id}`} className="text-ghost-cyan hover:underline">{label}</a>)}
         </nav>
@@ -101,7 +101,23 @@ export default function HostingDocs() {
         CPU threads you allowed, and returns the reply.
       </P>
 
-      <H2 id="counting">3. How your work is counted</H2>
+      <H2 id="bigger">3. How the network moves up to bigger models</H2>
+      <P>
+        The models on offer are not fixed: they grow with the hardware hosts share. Each model goes through the same steps,
+        shown live on the <Link href="/stats" className="text-ghost-cyan hover:underline">stats page</Link>:
+      </P>
+      <ol className="list-decimal pl-5 space-y-2 text-sm text-ghost-text/90">
+        <li><b>Hosts can run it.</b> A host that shares enough GPU memory and RAM to run a bigger model at a usable speed (8 tokens/s or more) is counted as able to run it. Upgrade your GPU or share more and the app offers to share the new capacity.</li>
+        <li><b>The network can verify it.</b> Hosts are only paid for models the network can check (section 2). Checking a model needs a reference copy on a machine big enough to hold it, so the largest models open when the network adds a bigger reference machine. Until then, the app lists them as upgrades your hardware is ready for, and hosts are never asked to download a model that can&apos;t earn.</li>
+        <li><b>It is served.</b> Once verifiable, hosts whose hardware fits are told to download it, each is checked, and verified hosts get its jobs. Anyone can pick it in chat, and &quot;auto&quot; switches to it once at least two verified hosts are free to run it. Subscribers on &quot;auto&quot; stay on the model their plan covers.</li>
+        <li><b>It gets a $5 plan.</b> After verified hosts have kept it online for a sustained stretch (72 host-hours in a week), it is ready for a monthly plan, and the plan contract&apos;s owner lists it with one transaction. Like every plan, it costs $5 a month and includes $5 of usage at its list price, so a bigger model includes fewer tokens but pays hosts the same margin over their electricity.</li>
+      </ol>
+      <P>
+        Bigger models cost more per token because they take more energy per token (section 8), and hosts running them are
+        paid more per token in the same proportion.
+      </P>
+
+      <H2 id="counting">4. How your work is counted</H2>
       <P>
         Hosts never report their own token counts. The network counts tokens itself from the text of each prompt and reply
         (about 4 characters per token), so no host can inflate its numbers. A generated token costs far more energy than a
@@ -117,7 +133,7 @@ export default function HostingDocs() {
         {EX.e.inputWeight.toFixed(4)}: about {Math.round(1 / EX.e.inputWeight)} prompt tokens cost as much to serve as one generated token.
       </P>
 
-      <H2 id="payouts">4. How each $5 model plan is paid out</H2>
+      <H2 id="payouts">5. How each $5 model plan is paid out</H2>
       <P>
         A model plan costs $5 a month for one model and is paid on Polygon in USDC, USDT, DAI, POL, ETH or wGHOST, or in native GHOST (which is paid into the same contract on the subscriber&apos;s behalf). The plan
         contract keeps {share} of every payment for hosts (the provider pool) and books each paid month to the 30-day epoch it
@@ -148,7 +164,7 @@ export default function HostingDocs() {
         </p>
       </div>
 
-      <H2 id="timeline">5. When you are paid</H2>
+      <H2 id="timeline">6. When you are paid</H2>
       <ul className="list-disc pl-5 space-y-2 text-sm text-ghost-text/90">
         <li><b>During the epoch</b> the app shows a running estimate that grows as the subscribers you served keep using the network.</li>
         <li><b>7 days after the epoch ends</b> (when usage stops counting) the network builds the epoch&apos;s payout tree: a list of every host&apos;s amount, with a proof for each. The tree and the rule it was built by are published.</li>
@@ -157,7 +173,7 @@ export default function HostingDocs() {
         <li><b>Claim within 180 days.</b> Anyone can send a host&apos;s claim (so the network or a friend can pay the gas); the coin always goes to the host&apos;s wallet, once. Use the <Link href="/host-payouts" className="text-ghost-cyan hover:underline">payouts page</Link> or the Claim button in the app. Unclaimed money rolls forward after 180 days.</li>
       </ul>
 
-      <H2 id="credits">6. Requests paid with credits</H2>
+      <H2 id="credits">7. Requests paid with credits</H2>
       <P>
         Requests paid with credits (pay-as-you-go or the monthly credit plans) pay hosts {share} of each request&apos;s list
         price. Half of that goes to the host that served the request when it finishes. The other half is pooled every hour
@@ -166,7 +182,7 @@ export default function HostingDocs() {
         credited to your node&apos;s balance on the network.
       </P>
 
-      <H2 id="pricing">7. How prices are set</H2>
+      <H2 id="pricing">8. How prices are set</H2>
       <P>
         Prices are set from what it costs a host to serve each model, at an average electricity price of {kwh} per kWh. The
         energy was measured on an {REFERENCE.host} on {REFERENCE.measuredOn}, reading the GPU&apos;s power every 100 ms
@@ -224,17 +240,18 @@ export default function HostingDocs() {
         a computer that is on anyway; use Hours per day in the app if it is not.
       </P>
 
-      <H2 id="fairness">8. Why it is fair, and hard to cheat</H2>
+      <H2 id="fairness">9. Why it is fair, and hard to cheat</H2>
       <ul className="list-disc pl-5 space-y-2 text-sm text-ghost-text/90">
         <li><b>You are paid for the subscribers you served.</b> A plan is not pooled with plans other hosts served. Serve more of someone&apos;s requests and you get more of their plan.</li>
         <li><b>Work is weighted by energy,</b> so a host serving long replies is paid for the harder work, and one serving long prompts isn&apos;t overpaid.</li>
         <li><b>Token counts come from the network,</b> not from hosts.</li>
+        <li><b>No big-model pay without a check.</b> A model the network can&apos;t verify can only serve if it is no bigger than the 7B class, so a host can&apos;t claim a large model while running a small one.</li>
         <li><b>Serving yourself doesn&apos;t pay.</b> A host that buys a plan and sends itself requests gets back at most {share} of what it paid, and less if anyone else served those requests.</li>
         <li><b>Uptime can&apos;t be faked.</b> Each heartbeat counts at most 150 seconds since the previous one. Availability pay only goes to models that nobody used, and only to hosts that passed the model checks.</li>
         <li><b>Payouts can&apos;t exceed the pool.</b> The contract refuses a payout tree larger than the epoch&apos;s provider pool and pays each host&apos;s claim once, to the host&apos;s own address.</li>
       </ul>
 
-      <H2 id="trust">9. What you are trusting</H2>
+      <H2 id="trust">10. What you are trusting</H2>
       <P>
         The network&apos;s oracle routes jobs, counts tokens and builds the payout trees; the payment contract can&apos;t see
         who served what. The trees are published together with the plan-months they split and the rule above, so anyone can
@@ -245,7 +262,7 @@ export default function HostingDocs() {
         <a href="https://polygonscan.com/address/0x12c0f8203dffe46f56740a9a2cbff758b74a2db6" className="text-ghost-cyan hover:underline break-all">0x12c0f8203dffe46f56740a9a2cbff758b74a2db6</a>.
       </P>
 
-      <H2 id="faq">10. Questions</H2>
+      <H2 id="faq">11. Questions</H2>
       <dl className="space-y-4 text-sm">
         {[
           ['Do I need a GPU?', 'It helps a lot. Small models run on a CPU, but the network routes most traffic to GPU hosts because they are many times faster and use less energy per token. Any GPU that Ollama supports works (NVIDIA, AMD, Apple Silicon); power readings are NVIDIA-only for now.'],
@@ -253,7 +270,7 @@ export default function HostingDocs() {
           ['Does sharing slow my computer down?', 'Only while a job runs, and only within the limits you set. Jobs use at most the CPU threads you allow, and the model only occupies the GPU memory you shared.'],
           ['Can other people see what I run?', 'Hosts see the prompts they serve, which is why private users can choose own-node-only mode. Your dashboard is only reachable from your own computer.'],
           ['What do I need to receive payouts?', 'A payout wallet on your node (set on the Contribute page). Plan payouts arrive on Polygon, so to send a claim yourself you need a little POL for gas, or anyone else can send it for you.'],
-          ['What if the network has no subscribers this month?', 'Then plan pools are empty and there is nothing to split. Requests paid with credits still pay as described in section 6.'],
+          ['What if the network has no subscribers this month?', 'Then plan pools are empty and there is nothing to split. Requests paid with credits still pay as described in section 7.'],
         ].map(([q, a]) => (
           <div key={q}>
             <dt className="font-mono text-ghost-cyan">{q}</dt>

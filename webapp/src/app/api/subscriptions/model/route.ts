@@ -2,9 +2,10 @@ import { NextRequest } from 'next/server';
 import { getSession } from '@/lib/session';
 import { prisma } from '@/lib/prisma';
 import {
-  MODEL_SUBS_ADDRESS, MODEL_SUBS_ABI, MODEL_BY_ID, MODEL_PLAN_CREDITS, modelSubsEnabled, readModelPurchase, grantModelPlan,
+  MODEL_SUBS_ADDRESS, MODEL_SUBS_ABI, MODEL_PLAN_CREDITS, modelSubsEnabled, readModelPurchase, grantModelPlan,
   refreshModelPlan, polygonClient,
 } from '@/lib/model-subscriptions';
+import { planModels, planModelName } from '@/lib/plan-models';
 import { MODEL_SUBS_CHAIN_ID, MODEL_SUBS_COINS } from '@/lib/model-subs-config';
 import { ghostPayEnabled, ghostPrice, GHOST_MIN_CONF } from '@/lib/ghost-pay';
 
@@ -39,10 +40,10 @@ async function ghostConfig() {
 
 /** GET — purchase settings (public) and, when signed in, the user's per-model plans. */
 export async function GET(req: NextRequest) {
-  const [coins, ghost] = await Promise.all([activeCoins(), ghostConfig()]);
+  const [coins, ghost, pm] = await Promise.all([activeCoins(), ghostConfig(), planModels()]);
   const config = {
     live: modelSubsEnabled(), address: MODEL_SUBS_ADDRESS || null, chainId: MODEL_SUBS_CHAIN_ID,
-    coins, ghost, models: Object.entries(MODEL_BY_ID).map(([id, name]) => ({ id: Number(id), name })),
+    coins, ghost, models: pm.active.map(id => ({ id, name: pm.byId[id] })),
     usdPerMonth: 5, creditsPerMonth: MODEL_PLAN_CREDITS,
   };
   const session = await getSession(req);
@@ -78,9 +79,10 @@ export async function POST(req: NextRequest) {
   if (!wallet || ev.user.toLowerCase() !== wallet.toLowerCase()) {
     return Response.json({ error: 'That plan was paid by a different wallet' }, { status: 403 });
   }
-  if (!MODEL_BY_ID[ev.modelId]) return Response.json({ error: `Unknown model id ${ev.modelId}` }, { status: 400 });
+  const model = await planModelName(ev.modelId);
+  if (!model) return Response.json({ error: `Unknown model id ${ev.modelId}` }, { status: 400 });
 
-  const r = await grantModelPlan(session.user.id, ev, txHash);
+  const r = await grantModelPlan(session.user.id, ev, txHash, model);
   if (!r.granted) return Response.json({ error: 'This purchase was already applied' }, { status: 409 });
   return Response.json({
     ok: true, model: r.model, periods: ev.periods, creditsRemaining: r.plan.creditsRemaining,

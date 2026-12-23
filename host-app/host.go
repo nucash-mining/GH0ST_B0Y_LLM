@@ -27,6 +27,8 @@ type Host struct {
 	lastBeat   time.Time
 	assigned   Allocation
 	recommend  []string
+	upgrades   []string
+	hwGrew     string // what grew since the operator last chose what to share; empty if nothing
 	models     []OllamaModel
 	ollamaUp   bool
 	ollamaVer  string
@@ -109,6 +111,50 @@ func (h *Host) Refresh() {
 	h.mu.Lock()
 	h.hw, h.ollamaUp, h.models, h.ollamaVer = hw, up, models, ver
 	h.mu.Unlock()
+	h.checkHardware(hw)
+}
+
+// checkHardware notices an upgrade (more GPU memory, RAM or CPU threads) since the operator last
+// chose what to share, so the dashboard can offer to share it: more shared capacity is what lets
+// the network send this computer bigger models.
+func (h *Host) checkHardware(hw Hardware) {
+	cur := &HwSeen{GPU: hw.GPU, VRAMGB: hw.VRAMGB, RAMGB: hw.RAMGB, Threads: hw.Threads}
+	seen := h.cfg.HwSeen
+	if seen == nil {
+		h.cfg.HwSeen = cur
+		_ = h.cfg.save()
+		return
+	}
+	var grew []string
+	if hw.VRAMGB >= seen.VRAMGB+2 {
+		grew = append(grew, fmt.Sprintf("GPU memory %d to %d GB", seen.VRAMGB, hw.VRAMGB))
+	}
+	if hw.RAMGB >= seen.RAMGB+4 {
+		grew = append(grew, fmt.Sprintf("RAM %d to %d GB", seen.RAMGB, hw.RAMGB))
+	}
+	if hw.Threads > seen.Threads {
+		grew = append(grew, fmt.Sprintf("CPU threads %d to %d", seen.Threads, hw.Threads))
+	}
+	if len(grew) == 0 && (hw.VRAMGB < seen.VRAMGB || hw.RAMGB < seen.RAMGB || hw.Threads < seen.Threads) {
+		h.cfg.HwSeen = cur // smaller now (a card removed): remember that, so adding it back is noticed
+		_ = h.cfg.save()
+	}
+	h.mu.Lock()
+	h.hwGrew = strings.Join(grew, ", ")
+	h.mu.Unlock()
+	if len(grew) > 0 {
+		h.logf("info", "New hardware: %s. Share it so the network can send bigger models.", strings.Join(grew, ", "))
+	}
+}
+
+// AckHardware records the current hardware as seen (after the operator shared it or declined).
+func (h *Host) AckHardware() {
+	h.mu.Lock()
+	hw := h.hw
+	h.hwGrew = ""
+	h.mu.Unlock()
+	h.cfg.HwSeen = &HwSeen{GPU: hw.GPU, VRAMGB: hw.VRAMGB, RAMGB: hw.RAMGB, Threads: hw.Threads}
+	_ = h.cfg.save()
 }
 
 func (h *Host) modelNames() []string {
@@ -221,6 +267,7 @@ func (h *Host) beat() {
 	}
 	first := h.nodeID == ""
 	h.nodeID, h.lastBeat, h.assigned, h.recommend, h.status, h.lastError = r.NodeID, time.Now(), r.Allocation, r.RecommendedModels, "sharing", ""
+	h.upgrades = r.UpgradeModels
 	if first {
 		go h.logf("ok", "Connected as node %s", short(r.NodeID))
 		go h.RefreshMe(true) // the oracle now knows this node's models; don't show the pre-heartbeat view

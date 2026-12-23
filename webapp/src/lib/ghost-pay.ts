@@ -12,7 +12,8 @@
  */
 import { parseAbi } from 'viem';
 import { prisma } from './prisma';
-import { polygonClient, MODEL_BY_ID, grantPlanPeriods } from './model-subscriptions';
+import { polygonClient, grantPlanPeriods } from './model-subscriptions';
+import { planModels } from './plan-models';
 
 const RPC_URL = process.env.GHOST_RPC_URL || '';            // http://user:pass@127.0.0.1:51735
 const WALLET = process.env.GHOST_WALLET || 'ghostboy-plans';
@@ -79,7 +80,8 @@ export function invoiceJson(inv: Invoice) {
 }
 
 export async function createGhostInvoice(userId: string, modelId: number, months: number) {
-  const model = MODEL_BY_ID[modelId];
+  const pm = await planModels();
+  const model = pm.active.includes(modelId) ? pm.byId[modelId] : null;
   if (!model) throw new InvoiceError('Unknown model', 400);
   if (![1, 3, 6, 12].includes(months)) throw new InvoiceError('months must be 1, 3, 6 or 12', 400);
   const open = await prisma.ghostInvoice.count({ where: { userId, status: { in: OPEN }, expiresAt: { gt: new Date() } } });

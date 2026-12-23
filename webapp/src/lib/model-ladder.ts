@@ -32,6 +32,8 @@ const GPU_HEADROOM = 0.9;      // use at most 90% of available VRAM
 const CPU_RAM_HEADROOM = 1.25; // need 25% spare RAM beyond the model
 const MAX_CPU_PARAMS_B = 8;    // beyond this, CPU-only inference isn't smooth on consumer chips
 
+// vramGb: GPU memory to load the model with a working context. fitOn() keeps 10% spare on top, so a
+// 24 GB card runs 32B models and 48 GB (two 24 GB cards) runs 70B, as they do in practice.
 export const LADDER: LadderModel[] = [
   { id: 'qwen2.5:0.5b', label: 'Qwen2.5 0.5B', paramsB: 0.5, tier: 'small', vramGb: 1.0, ramGb: 1.5, diskGb: 0.4, minThreads: 2, quality: 1,
     webllm: { f16: 'Qwen2.5-0.5B-Instruct-q4f16_1-MLC', f16Mb: 945, f32: 'Qwen2.5-0.5B-Instruct-q4f32_1-MLC', f32Mb: 1060 } },
@@ -46,9 +48,11 @@ export const LADDER: LadderModel[] = [
   { id: 'qwen2.5:7b', label: 'Qwen2.5 7B', paramsB: 7.6, tier: 'medium', vramGb: 6.0, ramGb: 9.0, diskGb: 4.7, minThreads: 6, quality: 6 },
   { id: 'llama3.1:8b', label: 'Llama 3.1 8B', paramsB: 8.0, tier: 'medium', vramGb: 6.5, ramGb: 10, diskGb: 4.9, minThreads: 6, quality: 6,
     webllm: { f16: 'Llama-3.1-8B-Instruct-q4f16_1-MLC', f16Mb: 5001, f32: 'Llama-3.1-8B-Instruct-q4f32_1-MLC', f32Mb: 6101 } },
-  { id: 'qwen2.5:14b', label: 'Qwen2.5 14B', paramsB: 14.8, tier: 'medium', vramGb: 11, ramGb: 17, diskGb: 9.0, minThreads: 8, quality: 7 },
-  { id: 'qwen2.5:32b', label: 'Qwen2.5 32B', paramsB: 32.8, tier: 'large', vramGb: 22, ramGb: 36, diskGb: 20, minThreads: 12, quality: 8 },
-  { id: 'llama3.1:70b', label: 'Llama 3.1 70B', paramsB: 70.6, tier: 'xl', vramGb: 44, ramGb: 72, diskGb: 43, minThreads: 16, quality: 9 },
+  { id: 'qwen2.5:14b', label: 'Qwen2.5 14B', paramsB: 14.8, tier: 'medium', vramGb: 10.5, ramGb: 17, diskGb: 9.0, minThreads: 8, quality: 7 },
+  { id: 'qwen2.5:32b', label: 'Qwen2.5 32B', paramsB: 32.8, tier: 'large', vramGb: 21, ramGb: 36, diskGb: 20, minThreads: 12, quality: 8 },
+  { id: 'llama3.1:70b', label: 'Llama 3.1 70B', paramsB: 70.6, tier: 'xl', vramGb: 43, ramGb: 72, diskGb: 43, minThreads: 16, quality: 9 },
+  { id: 'llama3.3:70b', label: 'Llama 3.3 70B', paramsB: 70.6, tier: 'xl', vramGb: 43, ramGb: 72, diskGb: 43, minThreads: 16, quality: 10 },
+  { id: 'qwen2.5:72b', label: 'Qwen2.5 72B', paramsB: 72.7, tier: 'xl', vramGb: 50, ramGb: 76, diskGb: 47, minThreads: 16, quality: 10 },
 ];
 
 export const LADDER_BY_ID = Object.fromEntries(LADDER.map(m => [m.id, m])) as Record<string, LadderModel>;
@@ -112,11 +116,20 @@ export function allocationCanRun(alloc: { vram: number; cpu: number; ram: number
 /**
  * What a node should keep pulled for its allocation: its best fit plus a smaller
  * rung, so it can still serve when the big model is busy or the queue wants speed.
+ * `allowed` limits it to models the network can use (verify and pay for): a host should never
+ * download a model that can't earn.
  */
-export function modelsForAllocation(alloc: { vram: number; cpu: number; ram: number }): string[] {
-  const fits = fitsFor({ vramGb: alloc.vram, ramGb: alloc.ram, threads: alloc.cpu });
+export function modelsForAllocation(alloc: { vram: number; cpu: number; ram: number }, allowed: (id: string) => boolean = () => true): string[] {
+  const fits = fitsFor({ vramGb: alloc.vram, ramGb: alloc.ram, threads: alloc.cpu }).filter(f => allowed(f.model.id));
   if (!fits.length) return [];
   const best = fits[0].model;
   const smaller = fits.find(f => f.model.quality <= best.quality - 2) ?? fits[fits.length - 1];
   return [...new Set([best.id, smaller.model.id])];
+}
+
+/** Bigger models this allocation could run that the network can't use yet (no reference can verify them). */
+export function upgradesForAllocation(alloc: { vram: number; cpu: number; ram: number }, allowed: (id: string) => boolean): string[] {
+  const fits = fitsFor({ vramGb: alloc.vram, ramGb: alloc.ram, threads: alloc.cpu });
+  const bestAllowed = fits.find(f => allowed(f.model.id))?.model.quality ?? 0;
+  return fits.filter(f => !allowed(f.model.id) && f.model.quality > bestAllowed).map(f => f.model.id);
 }

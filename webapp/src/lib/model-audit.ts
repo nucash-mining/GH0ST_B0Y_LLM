@@ -19,8 +19,19 @@
  *   failed        failed twice in a row
  *   unverifiable  the oracle has no reference copy of this model
  *
+ * References: one or more Ollama servers the oracle trusts, each with the largest model (GB) it may
+ * load for an audit, so a small machine is never asked to hold a model that would exhaust its
+ * memory. A model no reference can hold is "unverifiable". Adding a bigger reference machine is
+ * how the network opens bigger models: its models become verifiable, hosts are told to pull them,
+ * and verified hosts start receiving their jobs.
+ *
  * Environment:
- *   AUDIT_REFERENCE_OLLAMA  reference Ollama (default http://127.0.0.1:11434)
+ *   AUDIT_REFERENCE_OLLAMA  references, comma separated, each "url" or "url|maxGb"
+ *                           (default http://127.0.0.1:11434 with AUDIT_REFERENCE_MAX_GB)
+ *   AUDIT_REFERENCE_MAX_GB  size limit for references given without one (default 10)
+ *   UNVERIFIED_MAX_GB       an unverifiable model may still serve if it is at most this big
+ *                           (default 5, the 7B class), so nobody is paid big-model prices for a
+ *                           model the network can't check
  *   AUDIT_PROBES            probes per audit (default 32)
  *   AUDIT_PASS              agreement needed to pass (default 0.78)
  *   AUDIT_EVERY_HOURS       re-audit interval (default 6)
@@ -32,8 +43,14 @@
 import { prisma } from './prisma';
 import { nodeAllocation } from './market';
 import { allocationCanRun } from './model-ladder';
+import { modelGb } from './energy-pricing';
 
-const REF = (process.env.AUDIT_REFERENCE_OLLAMA ?? 'http://127.0.0.1:11434').replace(/\/$/, '');
+const REF_MAX_GB = Number(process.env.AUDIT_REFERENCE_MAX_GB ?? 10);
+type Reference = { url: string; maxGb: number };
+const REFS: Reference[] = (process.env.AUDIT_REFERENCE_OLLAMA || 'http://127.0.0.1:11434')
+  .split(',').map(x => x.trim()).filter(Boolean)
+  .map(x => { const [url, gb] = x.split('|'); return { url: url.replace(/\/$/, ''), maxGb: gb ? Number(gb) : REF_MAX_GB }; });
+const UNVERIFIED_MAX_GB = Number(process.env.UNVERIFIED_MAX_GB ?? 5);
 const PROBES = Math.max(8, Number(process.env.AUDIT_PROBES ?? 32));
 const PASS = Number(process.env.AUDIT_PASS ?? 0.78);
 const EVERY_MS = Number(process.env.AUDIT_EVERY_HOURS ?? 6) * 3600_000;
@@ -77,8 +94,8 @@ type Msg = { role: 'user' | 'assistant'; content: string };
 
 const firstWord = (s: string) => (s.match(/[\p{L}\p{N}']+/u)?.[0] ?? '').toLowerCase();
 
-async function refChat(model: string, messages: Msg[], options: Record<string, number>): Promise<string> {
-  const res = await fetch(`${REF}/api/chat`, {
+async function refChat(ref: string, model: string, messages: Msg[], options: Record<string, number>): Promise<string> {
+  const res = await fetch(`${ref}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ model, messages, stream: false, options }),
@@ -89,35 +106,52 @@ async function refChat(model: string, messages: Msg[], options: Record<string, n
   return d.message?.content ?? '';
 }
 
-let tagsCache: { at: number; names: Set<string> } | null = null;
-/** Models the oracle has a reference copy of. */
-export async function referenceModels(): Promise<Set<string>> {
-  if (tagsCache && Date.now() - tagsCache.at < 5 * 60_000) return tagsCache.names;
-  try {
-    const res = await fetch(`${REF}/api/tags`, { signal: AbortSignal.timeout(5000) });
-    const d = await res.json() as { models?: { name: string }[] };
-    tagsCache = { at: Date.now(), names: new Set((d.models ?? []).map(m => m.name)) };
-  } catch {
-    tagsCache = { at: Date.now(), names: tagsCache?.names ?? new Set() };
+let tagsCache: { at: number; refs: Map<string, string> } | null = null;
+/**
+ * Models the oracle can audit → the reference that audits each. A reference only counts for models
+ * it holds that are within its size limit; the first reference listed wins.
+ */
+export async function referenceModels(): Promise<Map<string, string>> {
+  if (tagsCache && Date.now() - tagsCache.at < 5 * 60_000) return tagsCache.refs;
+  const refs = new Map<string, string>();
+  let failed = false;
+  for (const r of REFS) {
+    try {
+      const res = await fetch(`${r.url}/api/tags`, { signal: AbortSignal.timeout(5000) });
+      const d = await res.json() as { models?: { name: string; size?: number }[] };
+      for (const m of d.models ?? []) {
+        if ((m.size ?? 0) / 1e9 > r.maxGb || refs.has(m.name)) continue;
+        refs.set(m.name, r.url);
+        if (m.name.endsWith(':latest')) refs.set(m.name.slice(0, -7), r.url);
+      }
+    } catch { failed = true; }
   }
-  return tagsCache.names;
+  // A reference that is briefly down keeps its models (else every host would lose them at once).
+  if (failed && tagsCache) for (const [m, u] of tagsCache.refs) if (!refs.has(m)) refs.set(m, u);
+  tagsCache = { at: Date.now(), refs };
+  return refs;
+}
+
+/** Can the network verify this model? (AUDIT_ENFORCE off: everything counts.) */
+export async function canVerify(model: string): Promise<boolean> {
+  return !AUDIT_ENFORCE || (await referenceModels()).has(model);
 }
 
 /** Reference answers cut into next-word probes. */
-async function buildProbes(model: string): Promise<{ messages: Msg[]; options: Record<string, number>; expect: string }[]> {
+async function buildProbes(ref: string, model: string): Promise<{ messages: Msg[]; options: Record<string, number>; expect: string }[]> {
   const out: { messages: Msg[]; options: Record<string, number>; expect: string }[] = [];
   const order = [...PROMPTS].sort(() => Math.random() - 0.5);
   for (const q of order) {
     if (out.length >= PROBES) break;
     const seed = 1 + Math.floor(Math.random() * 1_000_000);
     const base = { temperature: 0, top_k: 1, seed };
-    const answer = await refChat(model, [{ role: 'user', content: q }], { ...base, num_predict: 80 });
+    const answer = await refChat(ref, model, [{ role: 'user', content: q }], { ...base, num_predict: 80 });
     const words = answer.split(' ');
     // Up to 8 cut points per answer, spread out, skipping the very start.
     for (let k = 3; k < words.length - 1 && out.length < PROBES; k += 3 + Math.floor(Math.random() * 5)) {
       const messages: Msg[] = [{ role: 'user', content: q }, { role: 'assistant', content: words.slice(0, k).join(' ') }];
       const options = { ...base, num_predict: 3 };
-      const expect = firstWord(await refChat(model, messages, options));
+      const expect = firstWord(await refChat(ref, model, messages, options));
       if (expect) out.push({ messages, options, expect });
     }
   }
@@ -126,7 +160,9 @@ async function buildProbes(model: string): Promise<{ messages: Msg[]; options: R
 
 /** Send one audit for this node + model. */
 export async function startAudit(nodeId: string, model: string): Promise<string | null> {
-  const probes = await buildProbes(model);
+  const ref = (await referenceModels()).get(model);
+  if (!ref) return null;
+  const probes = await buildProbes(ref, model);
   if (probes.length < 8) return null;
   const created: Probe[] = [];
   for (const p of probes) {
@@ -262,15 +298,17 @@ export async function isVerified(nodeId: string, model: string): Promise<boolean
 }
 
 /**
- * May receive network jobs for this model. Verified models, and models the oracle can't
- * check (no reference copy): those still serve, but never count toward power or the
- * hourly pool. Unaudited, retrying and failed models get no network jobs.
+ * May receive network jobs for this model. Verified models, and small models the oracle can't
+ * check (no reference copy, at most UNVERIFIED_MAX_GB): those serve but never count toward power,
+ * the hourly pool or plan availability pay. Unaudited, retrying and failed models get no jobs.
  */
 export async function mayServe(nodeId: string, model: string): Promise<boolean> {
   if (!AUDIT_ENFORCE) return true;
   const r = (await verRows()).get(`${nodeId}|${model}`);
   if (!r) return false;
-  if (r.status === 'unverifiable') return true;
+  // No reference can check it: small models may still serve (they can't be used to charge
+  // big-model prices), bigger ones wait until a reference that can hold them is added.
+  if (r.status === 'unverifiable') return modelGb(model) <= UNVERIFIED_MAX_GB;
   return r.status === 'verified' && Date.now() - r.checkedAt.getTime() < VALID_MS;
 }
 

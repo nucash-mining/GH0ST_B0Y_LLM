@@ -137,6 +137,7 @@ model Node {
   tokensServed  Int       @default(0)
   agentToken    String?   @unique
   lastHeartbeat DateTime?
+  uptimeMarkAt  DateTime? /// last heartbeat that counted uptime (job polls don't move it)
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 

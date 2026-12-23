@@ -6,6 +6,7 @@ import { COMPONENT_BY_ID, fmtQty, fmtUsd, type MarketSnapshot } from '@/lib/hard
 import { chainForComponent, CHAIN_BY_ID } from '@/lib/chains';
 import { Stat, CapacityBar, CoverageBadge } from '@/components/explorer/Viz';
 import { ModelAvailability } from '@/components/explorer/ModelAvailability';
+import { ModelUpgrades } from '@/components/explorer/ModelUpgrades';
 
 const REFRESH_MS = 30_000;
 
@@ -96,6 +97,7 @@ export default function StatsPage() {
       </section>
 
       <ModelAvailability />
+      <ModelUpgrades />
 
       {/* Per-component capacity */}
       <section className="space-y-4">

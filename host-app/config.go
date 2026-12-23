@@ -27,6 +27,15 @@ type Config struct {
 	Sharing     bool        `json:"sharing"`  // resume sharing when the app starts
 	AutoPull    bool        `json:"autoPull"` // download the models the network recommends
 	Port        int         `json:"port"`
+	HwSeen      *HwSeen     `json:"hwSeen,omitempty"` // hardware when the operator last chose what to share
+}
+
+// HwSeen is the hardware the operator last saw, so the app can notice an upgrade.
+type HwSeen struct {
+	GPU     string `json:"gpu"`
+	VRAMGB  int    `json:"vramGb"`
+	RAMGB   int    `json:"ramGb"`
+	Threads int    `json:"threads"`
 }
 
 const (

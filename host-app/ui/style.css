@@ -44,6 +44,7 @@ label.chk, label.inl.chk { display: flex; flex-direction: row; align-items: cent
 .pill.sharing { color: var(--ok); border-color: var(--ok); }
 .pill.error { color: var(--bad); border-color: var(--bad); }
 .pill.starting { color: var(--warn); border-color: var(--warn); }
+.card.notice { border-color: var(--accent); }
 .banner { max-width: 1100px; margin: 12px auto 0; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--bad); color: var(--bad); background: color-mix(in srgb, var(--bad) 8%, transparent); }
 .banner.info { border-color: var(--warn); color: var(--warn); background: color-mix(in srgb, var(--warn) 8%, transparent); }
 table.t { width: 100%; border-collapse: collapse; font-size: 13px; }

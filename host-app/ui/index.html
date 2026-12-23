@@ -25,6 +25,12 @@
 <div id="banner" class="banner" hidden></div>
 <main>
   <section data-panel="home">
+    <div id="hwgrew" class="card notice" hidden>
+      <h2>New hardware found</h2>
+      <p id="hwgrewText"></p>
+      <p class="mut">Sharing more GPU memory and RAM lets the network send this computer bigger models, which pay more per token.</p>
+      <div class="row"><button id="hwShare" class="primary">Share the new hardware</button><button id="hwLater">Not now</button></div>
+    </div>
     <div id="setup" class="card" hidden>
       <h2>Connect this computer</h2>
       <ol class="steps">
@@ -51,6 +57,7 @@
       <h3>Models</h3>
       <p class="mut">The network sends this computer jobs only for models it has. Recommended models fit what you share.</p>
       <table class="t" id="models"><thead><tr><th>Model</th><th>Size</th><th>Status</th><th></th></tr></thead><tbody></tbody></table>
+      <p id="upgrades" class="mut" hidden></p>
     </div>
   </section>
 

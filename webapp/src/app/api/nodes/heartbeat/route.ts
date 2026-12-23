@@ -8,8 +8,8 @@ import { sanitizeAllocation } from '@/lib/hardware-pricing';
 import { recordUptime, maybeSettle } from '@/lib/payout';
 import { noteHostContact } from '@/lib/host-online';
 import { servableModels } from '@/lib/network-power';
-import { maybeAudit } from '@/lib/model-audit';
-import { modelsForAllocation } from '@/lib/model-ladder';
+import { maybeAudit, referenceModels, AUDIT_ENFORCE } from '@/lib/model-audit';
+import { modelsForAllocation, upgradesForAllocation } from '@/lib/model-ladder';
 import { recordModelUptime } from '@/lib/plan-payouts';
 
 export async function POST(req: NextRequest) {
@@ -67,6 +67,7 @@ export async function POST(req: NextRequest) {
     where: { id: node.id },
     data: {
       lastHeartbeat: now,
+      uptimeMarkAt:  now,
       status:        'active',
       modelsLoaded,
       ...(ollamaUrl            ? { ollamaUrl }            : {}),
@@ -86,10 +87,14 @@ export async function POST(req: NextRequest) {
   // Hardware kept online this epoch → availability pay (credited to the allocation in force now).
   const servable = await servableModels(updated).catch(() => [] as string[]);
   const serving = servable.length > 0;
-  await recordUptime(node.id, node.lastHeartbeat, now, nodeAllocation(updated), serving).catch(err => console.error('[uptime]', err));
+  // Uptime is measured between heartbeats (uptimeMarkAt). lastHeartbeat can't be used: every job poll
+  // (every few seconds) also moves it, which made each heartbeat count only those few seconds.
+  const prevMark = node.uptimeMarkAt ?? null;
+  await recordUptime(node.id, prevMark, now, nodeAllocation(updated), serving).catch(err => console.error('[uptime]', err));
   // Per-model availability: splits the host share of a subscription whose subscriber used nothing.
-  await recordModelUptime(node.id, node.lastHeartbeat, now, servable).catch(err => console.error('[model-uptime]', err));
+  await recordModelUptime(node.id, prevMark, now, servable).catch(err => console.error('[model-uptime]', err));
   maybeAudit();
+  const verifiable = await referenceModels().catch(() => new Map<string, string>());
   void maybeSettle();
 
   // Return peer list so the agent knows who else is online
@@ -114,7 +119,9 @@ export async function POST(req: NextRequest) {
     // What the operator chose to share; the agent enforces vram/cpu limits.
     allocation:  nodeAllocation(updated),
     // Models that run smoothly on that allocation; the agent pulls any it's missing.
-    recommendedModels: modelsForAllocation(nodeAllocation(updated)),
+    // Only models the network can verify (so they can earn); bigger ones it could run are listed as upgrades.
+    recommendedModels: modelsForAllocation(nodeAllocation(updated), m => verifiable.has(m) || !AUDIT_ENFORCE),
+    upgradeModels: AUDIT_ENFORCE ? upgradesForAllocation(nodeAllocation(updated), m => verifiable.has(m)) : [],
     hoursPerDay: updated.hoursPerDay,
   });
 }
