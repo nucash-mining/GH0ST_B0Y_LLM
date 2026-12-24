@@ -12,19 +12,23 @@ Usage: python3 ghostboy-agent.py --token YOUR_AGENT_TOKEN
   --science DIR         run BOINC science (e.g. Kessler@Home for GooseCoin) on the GPU while no LLM work is
                         waiting. DIR is the BOINC client's data folder (the one holding gui_rpc_auth.cfg)
   --science-port N      that client's control port (31416; the GooseCoin mainnet wallet's own client uses 31429)
+  --science-client EXE  start this BOINC program as the agent's own client in DIR, and stop it with the agent. Use it
+                        where the installed BOINC runs as another user (Ubuntu, Debian), whose files the agent can't read
   --science-idle S      seconds without LLM work before the GPU goes back to science (180)
   --science-share P     percent of the time science may use the GPU, to keep it cooler (100; Linux and Windows)
   $KESSLER_KEY          account key from your Kessler@Home account page (123_ and 32 letters and digits): signs that
-                        BOINC client in if it isn't yet. The GooseCoin wallet's own client signs in in the wallet
+                        BOINC client in if it isn't yet (or put the key in DIR/kessler_key, deleted once used). The GooseCoin wallet's own client signs in in the wallet
 """
 
 import argparse
+import atexit
 import hashlib
 import json
 import os
 import platform
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -35,7 +39,7 @@ import urllib.error
 from datetime import datetime
 
 API_BASE = os.environ.get("GHOSTBOY_API", "https://llm-api.wattxchange.app").rstrip("/")  # override with --api
-AGENT_VERSION = "1.4"
+AGENT_VERSION = "1.5"
 AGENT_UA = f"GH0ST_B0Y-node-agent/{AGENT_VERSION} (+https://llm-api.wattxchange.app)"
 OLLAMA_BASE = "http://localhost:11434"
 POLL_INTERVAL = 5      # seconds between job polls
@@ -417,11 +421,38 @@ class Science:
     LOOK = 5
     RELEASE = 20     # longest wait for the science app to leave the GPU
 
-    def __init__(self, folder, port, idle, share=100):
+    def __init__(self, folder, port, idle, share=100, client=None):
         self.folder, self.port, self.idle, self.share = os.path.expanduser(folder), port, idle, share
+        self.client, self.process, self.started = client, None, 0
         self.limiter = None
         self.paused = False
         self.problem = None
+
+    def start_client(self):
+        """Run our own BOINC client (--science-client), and start it again if it ever stops."""
+        if not self.client or (self.process and self.process.poll() is None):
+            return
+        self.started = time.monotonic()
+        os.makedirs(self.folder, mode=0o700, exist_ok=True)
+        prefs = os.path.join(self.folder, "global_prefs_override.xml")
+        if not os.path.exists(prefs):
+            with open(prefs, "w") as f:
+                f.write(CLIENT_PREFS)
+        options = {"preexec_fn": die_with_agent} if sys.platform == "linux" else \
+            {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+        self.process = subprocess.Popen(
+            [self.client, "--dir", self.folder, "--gui_rpc_port", str(self.port), "--allow_multiple_clients", "--redirectio"],
+            cwd=self.folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options)
+        if sys.platform == "win32":
+            die_with_agent_windows(self.process)
+
+    def stop_client(self):
+        if self.process and self.process.poll() is None:
+            self.process.terminate()   # science goes on from its last save
+            try:
+                self.process.wait(10)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
 
     def rpc(self, *requests):
         """Log in to the client's control port, send the requests, return the last answer."""
@@ -460,21 +491,37 @@ class Science:
             for part in self.rpc("<get_project_status/>").split("<project>")[1:]:
                 if "kesslerathome.org" in (self.tag(part, "master_url") or ""):
                     return part
+        key_file = os.path.join(self.folder, "kessler_key")
+        def forget():
+            if os.path.exists(key_file):
+                os.remove(key_file)   # BOINC keeps its own copy from here on
         def go():
-            if project():
+            for _ in range(60 if self.client else 0):   # our own client was only just started
+                try:
+                    self.rpc("<get_cc_status/>")
+                    break
+                except OSError:
+                    time.sleep(1)
+            attached = project()
+            if attached and (self.tag(attached, "user_name") or not os.path.exists(key_file)):
+                forget()
                 return
+            if attached:   # stopped before an earlier key was checked
+                self.rpc(f"<project_detach>\n<project_url>{KESSLER}</project_url>\n</project_detach>")
+                time.sleep(3)
             self.rpc(f"<project_attach>\n<project_url>{KESSLER}</project_url>\n<authenticator>{key}</authenticator>\n"
                      "<project_name>Kessler@home</project_name>\n</project_attach>")
             for _ in range(45):   # the project names the account once it has accepted the key
                 time.sleep(2)
                 if self.tag(project() or "", "user_name"):
                     state.log("Signed in to Kessler@Home", "green")
+                    forget()
                     return
             # a wrong key would otherwise stay attached and block the right one
             self.rpc(f"<project_detach>\n<project_url>{KESSLER}</project_url>\n</project_detach>")
             state.log("Kessler@Home did not accept the account key (or did not answer). Check it and start again", "red")
         if not re.fullmatch(r"\d+_[0-9a-f]{32}", key):
-            state.log("KESSLER_KEY is not a Kessler@Home account key: expected a number, _ and 32 letters and digits", "red")
+            state.log("That is not a Kessler@Home account key: expected a number, _ and 32 letters and digits", "red")
             return
         self.guard(go)
 
@@ -519,7 +566,8 @@ class Science:
             self.problem = None
             return True
         except (OSError, ValueError) as e:
-            if str(e) != self.problem:
+            starting = self.client and time.monotonic() - self.started < 30   # our own client needs a moment
+            if str(e) != self.problem and not starting:
                 self.problem = str(e)
                 state.log(f"Science: cannot control BOINC ({e})", "red")
             return False
@@ -565,11 +613,52 @@ class Science:
 
     def loop(self):
         while True:
+            self.guard(self.start_client)
             self.guard(self.look)
             time.sleep(self.LOOK)
 
 
 KESSLER = "https://kesslerathome.org/"
+
+# For our own client: work while the computer is in use, with one CPU core to feed the GPU, and save often because
+# LLM jobs interrupt it. It stops on battery power. Written once, so the owner can change it.
+CLIENT_PREFS = """<global_preferences>
+<run_if_user_active>1</run_if_user_active>
+<run_gpu_if_user_active>1</run_gpu_if_user_active>
+<run_on_batteries>0</run_on_batteries>
+<suspend_cpu_usage>0</suspend_cpu_usage>
+<max_ncpus_pct>1</max_ncpus_pct>
+<disk_interval>15</disk_interval>
+<disk_max_used_gb>5</disk_max_used_gb>
+<work_buf_min_days>0.01</work_buf_min_days>
+<work_buf_additional_days>0.01</work_buf_additional_days>
+</global_preferences>
+"""
+
+
+# Our own client must never outlive the agent: nothing would move it off the GPU for LLM work.
+def die_with_agent():
+    import ctypes, signal
+    ctypes.CDLL(None).prctl(1, signal.SIGTERM)   # PR_SET_PDEATHSIG
+
+
+def die_with_agent_windows(process):
+    """Put the client in a job that Windows ends when the agent's handle to it closes, however the agent stops."""
+    global _client_job
+    import ctypes
+    k = ctypes.WinDLL("kernel32")
+    k.CreateJobObjectW.restype = ctypes.c_void_p
+    k.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    k.SetInformationJobObject.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+    k.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    info = (ctypes.c_ulonglong * 18)()   # JOBOBJECT_EXTENDED_LIMIT_INFORMATION, 144 bytes on 64-bit Windows
+    info[2] = 0x2000                     # LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    _client_job = k.CreateJobObjectW(None, None)
+    if not k.SetInformationJobObject(_client_job, 9, info, ctypes.sizeof(info)) or \
+            not k.AssignProcessToJobObject(_client_job, int(process._handle)):
+        state.log("Science: BOINC may keep running if this agent is closed by force", "yellow")
+
+
 science = None   # set by --science
 
 
@@ -835,6 +924,7 @@ def main():
     parser.add_argument("--allocation-file", default=None, help="JSON file with the allocation to share (re-read every heartbeat)")
     parser.add_argument("--science", metavar="DIR", default=None, help="BOINC data folder: run its GPU science while no LLM work is waiting")
     parser.add_argument("--science-port", type=int, default=31416, help="Control port of that BOINC client")
+    parser.add_argument("--science-client", metavar="EXE", default=None, help="Start this BOINC program as the agent's own client in the --science folder")
     parser.add_argument("--science-idle", type=int, default=180, help="Seconds without LLM work before science gets the GPU back")
     parser.add_argument("--science-share", type=int, default=100, help="Percent of the time science may use the GPU (Linux and Windows)")
     args = parser.parse_args()
@@ -908,10 +998,19 @@ def main():
     if args.science:
         global science
         science = Science(args.science, args.science_port, max(0, args.science_idle),
-                          min(100, max(10, args.science_share)) if sys.platform in LIMITERS else 100)
+                          min(100, max(10, args.science_share)) if sys.platform in LIMITERS else 100, args.science_client)
         threading.Thread(target=science.loop, daemon=True).start()
-        if os.environ.get("KESSLER_KEY"):
-            threading.Thread(target=science.sign_in, args=(os.environ["KESSLER_KEY"].strip(),), daemon=True).start()
+        atexit.register(science.stop_client)
+        if args.science_client:   # as a service we are stopped with SIGTERM: leave through atexit
+            signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        key = os.environ.get("KESSLER_KEY")
+        try:
+            with open(os.path.join(science.folder, "kessler_key")) as f:
+                key = f.read()
+        except OSError:
+            pass
+        if key:
+            threading.Thread(target=science.sign_in, args=(key.strip(),), daemon=True).start()
         state.log("Science runs on the GPU while no LLM work is waiting", "cyan")
 
     state.log("Connected to GH0ST_B0Y network", "green")

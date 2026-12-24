@@ -126,6 +126,11 @@ export default function RunANodePage() {
           <p className="text-ghost-text font-mono text-xs pt-2">Windows (PowerShell)</p>
           <Code>{`& ([scriptblock]::Create((irm ${SITE}/install.ps1))) -Token "YOUR_TOKEN"`}</Code>
           <p>Install <a href="https://ollama.com/download/windows" className="text-ghost-green underline">Ollama</a> and Python first. The agent then starts at every login.</p>
+          <p>
+            On Linux and Windows the installer also asks whether to do GooseCoin science (Kessler@Home) when your GPU is
+            free. LLM work, yours or another user's, always goes first. You need a
+            free <a href="https://kesslerathome.org/signup.php" className="text-ghost-green underline">Kessler@Home account</a>.
+          </p>
           <p className="text-ghost-text font-mono text-xs pt-2">Manual (any OS)</p>
           <Code>{`curl -O ${SITE}/ghostboy-agent.py
 python3 -m pip install rich
