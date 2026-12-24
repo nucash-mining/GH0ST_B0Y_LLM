@@ -9,13 +9,23 @@ Usage: python3 ghostboy-agent.py --token YOUR_AGENT_TOKEN
   --no-pull             never download models; serve only what Ollama already has
   --allocation-file F   JSON {"allocation": {vram,cpu,ram,storage,bandwidth}, "hoursPerDay": n}, re-read on
                         every heartbeat, so what you share can change without restarting the agent
+  --science DIR         run BOINC science (e.g. Kessler@Home for GooseCoin) on the GPU while no LLM work is
+                        waiting. DIR is the BOINC client's data folder (the one holding gui_rpc_auth.cfg)
+  --science-port N      that client's control port (31416; the GooseCoin mainnet wallet's own client uses 31429)
+  --science-idle S      seconds without LLM work before the GPU goes back to science (180)
+  --science-share P     percent of the time science may use the GPU, to keep it cooler (100; Linux and Windows)
+  $KESSLER_KEY          account key from your Kessler@Home account page (123_ and 32 letters and digits): signs that
+                        BOINC client in if it isn't yet. The GooseCoin wallet's own client signs in in the wallet
 """
 
 import argparse
+import hashlib
 import json
 import os
 import platform
+import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -25,7 +35,7 @@ import urllib.error
 from datetime import datetime
 
 API_BASE = os.environ.get("GHOSTBOY_API", "https://llm-api.wattxchange.app").rstrip("/")  # override with --api
-AGENT_VERSION = "1.2"
+AGENT_VERSION = "1.4"
 AGENT_UA = f"GH0ST_B0Y-node-agent/{AGENT_VERSION} (+https://llm-api.wattxchange.app)"
 OLLAMA_BASE = "http://localhost:11434"
 POLL_INTERVAL = 5      # seconds between job polls
@@ -127,13 +137,11 @@ def detect_ram_gb():
         elif platform.system() == "Windows":
             import ctypes
             class MEMSTATUS(ctypes.Structure):
-                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
-                             ("dwTotalPhys", ctypes.c_size_t), ("dwAvailPhys", ctypes.c_size_t),
-                             ("dwTotalPageFile", ctypes.c_size_t), ("dwAvailPageFile", ctypes.c_size_t),
-                             ("dwTotalVirtual", ctypes.c_size_t), ("dwAvailVirtual", ctypes.c_size_t)]
-            m = MEMSTATUS()
-            ctypes.windll.kernel32.GlobalMemoryStatus(ctypes.byref(m))
-            return round(m.dwTotalPhys / 2**30)
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong), ("total", ctypes.c_ulonglong),
+                            ("rest", ctypes.c_ulonglong * 6)]
+            m = MEMSTATUS(length=ctypes.sizeof(MEMSTATUS))
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):   # the older call stops at 4 GB
+                return round(m.total / 2**30)
     except Exception:
         pass
     return None
@@ -298,6 +306,8 @@ def run_inference(messages, model, options=None):
         opts["num_thread"] = cpu_threads
     if opts:
         body["options"] = opts
+    if science:
+        body["keep_alive"] = science.idle   # then Ollama frees the GPU and science gets it back
     payload = json.dumps(body).encode()
     req = urllib.request.Request(
         f"{OLLAMA_BASE}/api/chat",
@@ -308,6 +318,259 @@ def run_inference(messages, model, options=None):
     with urllib.request.urlopen(req, timeout=300) as r:
         data = json.loads(r.read())
         return data.get("message", {}).get("content", "")
+
+
+# ── GPU science in the idle time ──────────────────────────────────────────────
+
+# Keeps science at SHARE percent of the GPU by freezing its process for part of every second, which loses
+# no work. It is a process of its own so that a task is never left frozen: when the agent stops for any
+# reason its input closes, and it lets the task run on. It only touches processes in BOINC's slot folders.
+LIMITER = r"""
+import os, select, signal, sys, time
+slots, run = os.path.realpath(sys.argv[1]) + os.sep, int(sys.argv[2]) / 100
+frozen = []
+def thaw(*_):
+    while frozen:
+        try: os.kill(frozen.pop(), signal.SIGCONT)
+        except OSError: pass
+def stop(*_):
+    thaw(); os._exit(0)
+signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
+pids, buf = [], b""
+def listen(seconds):
+    global pids, buf
+    end = time.monotonic() + seconds
+    while (left := end - time.monotonic()) > 0:
+        if select.select([0], [], [], left)[0]:
+            part = os.read(0, 4096)
+            if not part: stop()
+            *lines, buf = (buf + part).split(b"\n")
+            if lines:
+                old, pids = pids, [int(x) for x in lines[-1].split()]
+                if pids != old: return
+while True:
+    listen(run if pids else 3600)
+    for pid in pids:
+        try:
+            if (os.readlink(f"/proc/{pid}/cwd") + os.sep).startswith(slots):
+                frozen.append(pid)
+                os.kill(pid, signal.SIGSTOP)
+        except OSError: pass
+    if frozen: listen(1 - run)
+    thaw()
+"""
+
+# The same for Windows, which has no signals and cannot select() on a pipe. A task's program lives in BOINC's
+# projects folder. The handle stays open while a task is frozen, so a reused process number is never touched.
+LIMITER_WINDOWS = r"""
+import ctypes, os, queue, sys, threading, time
+from ctypes import wintypes as w
+data, run = sys.argv[1], int(sys.argv[2]) / 100
+programs = os.path.normcase(os.path.realpath(os.path.join(os.path.dirname(data), "projects"))) + os.sep
+k, nt = ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll")
+k.OpenProcess.restype, k.OpenProcess.argtypes = w.HANDLE, [w.DWORD, w.BOOL, w.DWORD]
+k.CloseHandle.argtypes = nt.NtSuspendProcess.argtypes = nt.NtResumeProcess.argtypes = [w.HANDLE]
+k.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, ctypes.POINTER(w.DWORD)]
+frozen, pids, inbox = [], [], queue.Queue()
+def read():
+    for line in sys.stdin.buffer: inbox.put([int(x) for x in line.split()])
+    inbox.put(None)
+    time.sleep(3600)   # a thread that ends while the process exits can hang the exit
+def freeze(pid):
+    h = k.OpenProcess(0x1800, False, pid)   # suspend/resume, query
+    if not h: return
+    name, size = ctypes.create_unicode_buffer(32768), w.DWORD(32768)
+    if k.QueryFullProcessImageNameW(h, 0, name, ctypes.byref(size)) and \
+            os.path.normcase(os.path.realpath(name.value)).startswith(programs) and nt.NtSuspendProcess(h) >= 0:
+        frozen.append(h)
+    else: k.CloseHandle(h)
+def thaw():
+    while frozen:
+        h = frozen.pop(); nt.NtResumeProcess(h); k.CloseHandle(h)
+def listen(seconds):
+    global pids
+    end = time.monotonic() + seconds
+    while (left := end - time.monotonic()) > 0:
+        try: new = inbox.get(timeout=left)
+        except queue.Empty: return
+        if new is None: thaw(); os._exit(0)
+        old, pids = pids, new
+        if pids != old: return
+threading.Thread(target=read, daemon=True).start()
+while True:
+    listen(run if pids else 3600)
+    for pid in pids: freeze(pid)
+    if frozen: listen(1 - run)
+    thaw()
+"""
+LIMITERS = {"linux": LIMITER, "win32": LIMITER_WINDOWS}
+
+
+class Science:
+    """Shares the GPU between BOINC science and LLM work: science runs by default, LLM work goes first.
+
+    The agent only ever sets a short timed pause on BOINC's GPU work and renews it while Ollama holds the
+    GPU. It never changes BOINC's lasting setting, so if the agent dies science comes back by itself, and
+    a stop the owner made in BOINC (or in the GooseCoin wallet) stays as it is."""
+
+    HOLD = 60        # seconds one pause lasts; renewed every LOOK
+    LOOK = 5
+    RELEASE = 20     # longest wait for the science app to leave the GPU
+
+    def __init__(self, folder, port, idle, share=100):
+        self.folder, self.port, self.idle, self.share = os.path.expanduser(folder), port, idle, share
+        self.limiter = None
+        self.paused = False
+        self.problem = None
+
+    def rpc(self, *requests):
+        """Log in to the client's control port, send the requests, return the last answer."""
+        with open(os.path.join(self.folder, "gui_rpc_auth.cfg")) as f:
+            password = f.read().strip()
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as s:
+            def ask(body):
+                s.sendall(f"<boinc_gui_rpc_request>\n{body}\n</boinc_gui_rpc_request>\n\x03".encode())
+                buf = b""
+                while not buf.endswith(b"\x03"):
+                    part = s.recv(65536)
+                    if not part:
+                        raise OSError("BOINC closed the connection")
+                    buf += part
+                return buf[:-1].decode("utf-8", "replace")
+
+            nonce = self.tag(ask("<auth1/>"), "nonce") or ""
+            proof = hashlib.md5((nonce + password).encode()).hexdigest()
+            if "<authorized" not in ask(f"<auth2>\n<nonce_hash>{proof}</nonce_hash>\n</auth2>"):
+                raise OSError("BOINC refused the password in gui_rpc_auth.cfg")
+            answer = ""
+            for body in requests:
+                answer = ask(body)
+                if "<error" in answer or "<unauthorized" in answer:
+                    raise OSError("BOINC refused the request")
+            return answer
+
+    @staticmethod
+    def tag(xml, name):
+        m = re.search(rf"<{name}>([^<]*)</{name}>", xml)
+        return m.group(1).strip() if m else None
+
+    def sign_in(self, key):
+        """Attach the client to Kessler@Home with the owner's account key, unless it already is."""
+        def project():
+            for part in self.rpc("<get_project_status/>").split("<project>")[1:]:
+                if "kesslerathome.org" in (self.tag(part, "master_url") or ""):
+                    return part
+        def go():
+            if project():
+                return
+            self.rpc(f"<project_attach>\n<project_url>{KESSLER}</project_url>\n<authenticator>{key}</authenticator>\n"
+                     "<project_name>Kessler@home</project_name>\n</project_attach>")
+            for _ in range(45):   # the project names the account once it has accepted the key
+                time.sleep(2)
+                if self.tag(project() or "", "user_name"):
+                    state.log("Signed in to Kessler@Home", "green")
+                    return
+            # a wrong key would otherwise stay attached and block the right one
+            self.rpc(f"<project_detach>\n<project_url>{KESSLER}</project_url>\n</project_detach>")
+            state.log("Kessler@Home did not accept the account key (or did not answer). Check it and start again", "red")
+        if not re.fullmatch(r"\d+_[0-9a-f]{32}", key):
+            state.log("KESSLER_KEY is not a Kessler@Home account key: expected a number, _ and 32 letters and digits", "red")
+            return
+        self.guard(go)
+
+    def hold(self):
+        """Pause GPU science for HOLD seconds, unless the owner already stopped it for longer."""
+        cc = self.rpc("<get_cc_status/>")
+        mode, lasting = self.tag(cc, "gpu_mode"), self.tag(cc, "gpu_mode_perm")
+        left = float(self.tag(cc, "gpu_mode_delay") or 0)
+        if mode == "3" and (lasting == "3" or left > self.HOLD):
+            return
+        self.rpc(f"<set_gpu_mode>\n<never/>\n<duration>{self.HOLD}</duration>\n</set_gpu_mode>")
+
+    def on_gpu(self):
+        """Process ids of the science tasks on the GPU, or still leaving it."""
+        pids = []
+        for task in self.rpc("<get_results>\n<active_only>1</active_only>\n</get_results>").split("<result>")[1:]:
+            uses_gpu = "GPU" in (self.tag(task, "resources") or "") or \
+                re.search("cuda|opencl|hip|nvidia|ati", self.tag(task, "plan_class") or "")
+            if uses_gpu and self.tag(task, "active_task_state") in ("1", "8"):   # executing, quitting
+                pids.append(self.tag(task, "pid") or "0")
+        return pids
+
+    def limit(self, pids):
+        """Tell the limiter which science processes to hold back; none means let everything run."""
+        if self.share >= 100 or not (pids or self.limiter):
+            return
+        if not self.limiter or self.limiter.poll() is not None:
+            self.limiter = subprocess.Popen(
+                [sys.executable, "-c", LIMITERS[sys.platform], os.path.join(self.folder, "slots"), str(self.share)],
+                stdin=subprocess.PIPE, start_new_session=True,
+                # its own hidden console: closing the agent's window must not kill it while a task is frozen
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.limiter.stdin.write((" ".join(pids) + "\n").encode())
+        self.limiter.stdin.flush()
+
+    def guard(self, fn):
+        """LLM work never waits on, or fails because of, a BOINC that is missing or not answering."""
+        try:
+            fn()
+            if self.problem:
+                state.log("Science: BOINC answers again", "green")
+            self.problem = None
+            return True
+        except (OSError, ValueError) as e:
+            if str(e) != self.problem:
+                self.problem = str(e)
+                state.log(f"Science: cannot control BOINC ({e})", "red")
+            return False
+
+    def yield_gpu(self):
+        """Before an LLM job: pause science and wait until it has left the GPU."""
+        def go():
+            start = time.monotonic()
+            self.limit([])   # a frozen task could not leave the GPU
+            self.hold()
+            while self.on_gpu():
+                if time.monotonic() - start > self.RELEASE:
+                    state.log("Science: still on the GPU, starting the job anyway", "yellow")
+                    break
+                time.sleep(0.25)
+            if not self.paused:
+                state.log(f"Science paused for LLM work ({time.monotonic() - start:.1f}s)", "cyan")
+            self.paused = True
+        self.guard(go)
+
+    def llm_busy(self):
+        """A job is running, or Ollama has a model in GPU memory (also covers chats sent straight to Ollama)."""
+        if state.current_job:
+            return True
+        try:
+            with urllib.request.urlopen(f"{OLLAMA_BASE}/api/ps", timeout=5) as r:
+                return any(m.get("size_vram") for m in json.loads(r.read()).get("models") or [])
+        except (OSError, ValueError):
+            return False   # Ollama is down, so nothing of it is on the GPU
+
+    def look(self):
+        if self.llm_busy():
+            self.limit([])
+            self.hold()
+            if not self.paused:
+                state.log("Science paused for LLM work", "cyan")
+            self.paused = True
+        elif self.paused:
+            state.log(f"LLM idle: GPU goes back to science within {self.HOLD}s", "cyan")
+            self.paused = False
+        elif self.share < 100:
+            self.limit(self.on_gpu())
+
+    def loop(self):
+        while True:
+            self.guard(self.look)
+            time.sleep(self.LOOK)
+
+
+KESSLER = "https://kesslerathome.org/"
+science = None   # set by --science
 
 
 # ── API calls ─────────────────────────────────────────────────────────────────
@@ -527,6 +790,8 @@ def job_loop(token):
             state.log(f"Job {job_id[:8]}… model={model}", "cyan")
 
             try:
+                if science:
+                    science.yield_gpu()
                 result = run_inference(messages, model, job.get("options"))
                 tokens = len(result.split()) * 2  # rough estimate
 
@@ -568,6 +833,10 @@ def main():
     parser.add_argument("--no-install", action="store_true", help="Never install Ollama automatically")
     parser.add_argument("--no-pull", action="store_true", help="Never download models; serve only what Ollama already has")
     parser.add_argument("--allocation-file", default=None, help="JSON file with the allocation to share (re-read every heartbeat)")
+    parser.add_argument("--science", metavar="DIR", default=None, help="BOINC data folder: run its GPU science while no LLM work is waiting")
+    parser.add_argument("--science-port", type=int, default=31416, help="Control port of that BOINC client")
+    parser.add_argument("--science-idle", type=int, default=180, help="Seconds without LLM work before science gets the GPU back")
+    parser.add_argument("--science-share", type=int, default=100, help="Percent of the time science may use the GPU (Linux and Windows)")
     args = parser.parse_args()
     global HEADLESS, ALLOCATION_FILE
     HEADLESS = args.headless
@@ -636,6 +905,14 @@ def main():
     threading.Thread(target=heartbeat_loop, args=(args.token, gpu_model, cpu_model, vram_gb, ram_gb, storage_gb), daemon=True).start()
     threading.Thread(target=job_loop, args=(args.token,), daemon=True).start()
     threading.Thread(target=vram_monitor, daemon=True).start()
+    if args.science:
+        global science
+        science = Science(args.science, args.science_port, max(0, args.science_idle),
+                          min(100, max(10, args.science_share)) if sys.platform in LIMITERS else 100)
+        threading.Thread(target=science.loop, daemon=True).start()
+        if os.environ.get("KESSLER_KEY"):
+            threading.Thread(target=science.sign_in, args=(os.environ["KESSLER_KEY"].strip(),), daemon=True).start()
+        state.log("Science runs on the GPU while no LLM work is waiting", "cyan")
 
     state.log("Connected to GH0ST_B0Y network", "green")
     state.update(status="running")
