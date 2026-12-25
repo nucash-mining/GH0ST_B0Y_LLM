@@ -89,6 +89,16 @@ export default function RunANodePage() {
       </section>
 
       <section className="relative max-w-4xl mx-auto px-4 pb-10">
+        <div className="border border-ghost-border rounded-lg p-4">
+          <h2 className="font-mono text-lg font-bold text-ghost-cyan mb-2">Coming soon: mine GooseCoin and WATTx together</h2>
+          <p className="text-sm text-ghost-muted leading-relaxed max-w-2xl">
+            Your CPU will mine both coins with the same RandomX work. It starts at WATTx block 150,000, around January 22,
+            2027. GooseCoin science on your GPU already works today.
+          </p>
+        </div>
+      </section>
+
+      <section className="relative max-w-4xl mx-auto px-4 pb-10">
         <h2 className="font-mono text-lg font-bold text-ghost-cyan mb-4">Downloads</h2>
         <div className="grid gap-3 sm:grid-cols-2">
           {DOWNLOADS.map(d => (
