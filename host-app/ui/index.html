@@ -18,6 +18,8 @@
 <nav id="tabs">
   <button data-tab="home" class="on">Overview</button>
   <button data-tab="share">Share</button>
+  <button data-tab="chains">Chains</button>
+  <button data-tab="science">Science</button>
   <button data-tab="earn">Earnings</button>
   <button data-tab="jobs">Jobs</button>
   <button data-tab="settings">Settings</button>
@@ -45,7 +47,7 @@
         <dl id="hw"></dl>
       </div>
       <div class="card">
-        <h3>Ollama</h3>
+        <h3>Model engine</h3>
         <div id="ollama"></div>
       </div>
       <div class="card">
@@ -64,7 +66,8 @@
   <section data-panel="share" hidden>
     <div class="card">
       <h3>What to share</h3>
-      <p class="mut">Limits are enforced on this computer: jobs never use more CPU threads than you set, and the network only sends models that fit the VRAM you share. Changes apply within a minute.</p>
+      <p class="mut">These are limits for everything this app runs together: LLM jobs, the chain node and science. Saving new limits restarts them.</p>
+      <p class="warn" id="softRam" hidden>This system can't hold the RAM limit itself, so the app checks every 2 seconds and stops whatever goes over.</p>
       <div id="alloc" class="alloc"></div>
       <div class="row wrap">
         <label class="inl">Hours per day online <input id="hours" type="number" min="1" max="24"></label>
@@ -72,6 +75,33 @@
         <label class="inl chk"><input id="autoPull" type="checkbox"> Download recommended models automatically</label>
       </div>
       <div class="row"><button id="allocSave" class="primary">Save</button><button id="allocSuggest">Use suggested</button><span id="allocMsg" class="mut"></span></div>
+    </div>
+  </section>
+
+  <section data-panel="chains" hidden>
+    <div class="card">
+      <h3>The 7 hardware chains</h3>
+      <p>Your computer keeps its own copy of the CPU, GPU, memory, storage, network, input and output chains, and checks every block it gets.</p>
+      <label class="chk"><input id="nodeOn" type="checkbox"> Run the chain node</label>
+      <label class="chk"><input id="nodeOpen" type="checkbox"> Let other computers copy the chains from this one</label>
+      <p class="mut" id="nodeOpenHint"></p>
+      <p id="nodeState"></p>
+      <table class="t" id="chains"><thead><tr><th>Chain</th><th>Blocks</th></tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+
+  <section data-panel="science" hidden>
+    <div class="card">
+      <h3>GooseCoin science</h3>
+      <p>When no LLM job needs your GPU, it works for Kessler@Home, a space science project that GooseCoin rewards. LLM jobs always go first.</p>
+      <label class="chk"><input id="sciOn" type="checkbox"> Run science while the GPU is free</label>
+      <p id="sciState"></p>
+      <div id="sciBoinc" hidden>
+        <p class="warn">Science needs the free BOINC program.</p>
+        <div class="row"><button data-open="https://boinc.berkeley.edu/download.php">Get BOINC</button></div>
+      </div>
+      <div class="row"><input id="sciKey" type="password" placeholder="Kessler@Home account key" autocomplete="off" aria-label="Kessler@Home account key"><button id="sciSave" class="primary">Sign in</button></div>
+      <p class="mut">Find the account key on your <a href="#" data-open="https://kesslerathome.org/weak_auth.php">Kessler@Home account page</a>. It isn't your password. Then link your Kessler@Home account in your GooseCoin wallet, or you won't earn GOOSE.</p>
     </div>
   </section>
 

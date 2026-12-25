@@ -104,6 +104,8 @@ func (s *Server) Serve(l net.Listener) error {
 	mux.HandleFunc("/api/config", s.authed(s.setConfig))
 	mux.HandleFunc("/api/sharing", s.authed(s.setSharing))
 	mux.HandleFunc("/api/ollama/start", s.authed(s.startOllama))
+	mux.HandleFunc("/api/node", s.authed(s.setNode))
+	mux.HandleFunc("/api/science", s.authed(s.setScience))
 	mux.HandleFunc("/api/models/pull", s.authed(s.pull))
 	mux.HandleFunc("/api/refresh", s.authed(s.refresh))
 	mux.HandleFunc("/api/autostart", s.authed(s.setAutostart))
@@ -131,15 +133,18 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		"version": appVersion, "hardware": h.hw, "sharing": h.sharing, "status": h.status, "error": h.lastError,
 		"nodeId": h.nodeID, "lastBeat": h.lastBeat, "assigned": h.assigned, "recommended": h.recommend,
 		"upgrades": h.upgrades, "hardwareGrew": h.hwGrew,
-		"ollama":     map[string]any{"running": h.ollamaUp, "installed": FindBinary() != "" || h.ollamaUp, "version": h.ollamaVer, "url": h.cfg.OllamaURL, "models": h.models},
+		"ollama":     map[string]any{"running": h.ollamaUp, "installed": FindBinary() != "" || h.ollamaUp, "version": h.ollamaVer, "models": h.models},
 		"currentJob": h.currentJob, "pulls": pulls, "jobs": recent, "logs": logs,
 		"me": h.me, "meError": h.meErr, "meAt": h.meAt,
 		"config": map[string]any{
 			"api": h.cfg.API, "hasToken": strings.TrimSpace(h.cfg.Token) != "", "allocation": h.cfg.Allocation,
-			"hoursPerDay": h.cfg.HoursPerDay, "kwhPrice": h.cfg.KwhPrice, "autoPull": h.cfg.AutoPull, "sharingOnStart": h.cfg.Sharing,
+			"hoursPerDay": h.cfg.HoursPerDay, "kwhPrice": h.cfg.KwhPrice, "autoPull": h.cfg.AutoPull, "gpuShare": h.cfg.GPUShare, "modelsDir": h.cfg.ModelsDir, "sharingOnStart": h.cfg.Sharing,
 			"configDir": configDir(), "site": defaultSite,
 		},
 		"autostart": autostartEnabled(),
+		"used":      h.used,
+		"node":      map[string]any{"on": h.cfg.Node.On, "open": h.cfg.Node.Open, "port": nodeOpenPort, "installed": h.nodeInstalled(), "running": h.group.running("chain node"), "info": h.nodeInfo},
+		"science":   map[string]any{"on": h.cfg.Science, "state": h.science.State()},
 		"suggested": suggestedAllocation(h.hw),
 	}
 	h.mu.Unlock()
@@ -158,6 +163,7 @@ func (s *Server) setConfig(w http.ResponseWriter, r *http.Request) {
 		HoursPerDay *int        `json:"hoursPerDay"`
 		KwhPrice    *float64    `json:"kwhPrice"`
 		AutoPull    *bool       `json:"autoPull"`
+		GPUShare    *int        `json:"gpuShare"`
 		AckHardware bool        `json:"ackHardware"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
@@ -165,7 +171,7 @@ func (s *Server) setConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := s.host.cfg
-	restart := false
+	restart, before := false, s.host.allocation()
 	if in.Token != nil {
 		t := strings.TrimSpace(*in.Token)
 		if t != c.Token {
@@ -196,15 +202,23 @@ func (s *Server) setConfig(w http.ResponseWriter, r *http.Request) {
 		clamp(&a.VRAM, hw.VRAMGB)
 		clamp(&a.CPU, hw.Threads)
 		clamp(&a.RAM, hw.RAMGB)
-		clamp(&a.Storage, hw.DiskFreeGB)
+		a.CPU, a.RAM = max(1, a.CPU), max(minRAM, a.RAM)
+		clamp(&a.Storage, hw.DiskFreeGB+int(s.host.StorageUsed()/1e9))
 		clamp(&a.Bandwidth, 10000)
+		s.host.mu.Lock()
 		c.Allocation = &a
+		s.host.mu.Unlock()
 	}
 	if in.HoursPerDay != nil && *in.HoursPerDay >= 1 && *in.HoursPerDay <= 24 {
 		c.HoursPerDay = *in.HoursPerDay
 	}
 	if in.KwhPrice != nil && *in.KwhPrice > 0 && *in.KwhPrice < 5 {
 		c.KwhPrice = *in.KwhPrice
+	}
+	if in.GPUShare != nil {
+		s.host.mu.Lock()
+		c.GPUShare = min(100, max(10, *in.GPUShare))
+		s.host.mu.Unlock()
 	}
 	if in.AutoPull != nil {
 		c.AutoPull = *in.AutoPull
@@ -216,7 +230,9 @@ func (s *Server) setConfig(w http.ResponseWriter, r *http.Request) {
 	if in.AckHardware {
 		s.host.AckHardware()
 	}
-	if restart && s.host.sharing {
+	if after := s.host.allocation(); after != before {
+		go s.host.ApplyLimits()
+	} else if restart && s.host.sharing {
 		go func() { s.host.Stop(); _ = s.host.Start() }()
 	}
 	go s.host.RefreshMe(true)
@@ -244,7 +260,7 @@ func (s *Server) setSharing(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) startOllama(w http.ResponseWriter, r *http.Request) {
-	err := s.host.ollama.Serve()
+	err := s.host.StartEngine()
 	s.host.Refresh()
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
@@ -292,11 +308,61 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in)
 	u, err := url.Parse(in.URL)
-	allowed := map[string]bool{"llm.wattxchange.app": true, "ollama.com": true, "polygonscan.com": true, "github.com": true}
+	allowed := map[string]bool{"llm.wattxchange.app": true, "ollama.com": true, "kesslerathome.org": true, "boinc.berkeley.edu": true, "wattxchange.app": true, "polygonscan.com": true, "github.com": true}
 	if err != nil || u.Scheme != "https" || !allowed[u.Hostname()] {
 		http.Error(w, "not an allowed address", http.StatusBadRequest)
 		return
 	}
 	openBrowser(u.String())
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) setNode(w http.ResponseWriter, r *http.Request) {
+	in := struct {
+		On   bool `json:"on"`
+		Open bool `json:"open"`
+	}{}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&in)
+	h := s.host
+	h.cfg.Node.On, h.cfg.Node.Open = in.On, in.On && in.Open
+	_ = h.cfg.save()
+	var err error
+	if !in.On {
+		h.StopNode()
+	} else if h.group.running("chain node") {
+		err = h.openNode()
+	} else {
+		err = h.StartNode()
+	}
+	answer(w, err)
+}
+
+func (s *Server) setScience(w http.ResponseWriter, r *http.Request) {
+	in := struct {
+		On  bool   `json:"on"`
+		Key string `json:"key"`
+	}{}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&in)
+	h := s.host
+	var err error
+	if in.Key != "" {
+		err = h.science.SignIn(in.Key)
+	} else if in.On {
+		err = h.science.Start()
+	} else {
+		h.science.Stop()
+	}
+	if err == nil {
+		h.cfg.Science = in.On || in.Key != ""
+		_ = h.cfg.save()
+	}
+	answer(w, err)
+}
+
+func answer(w http.ResponseWriter, err error) {
+	if err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	writeJSON(w, map[string]bool{"ok": true})
 }

@@ -1,10 +1,12 @@
 #!/bin/sh
-# Installs GH0ST_B0Y Host for the current user (no sudo): the app, its icon and a menu entry.
+# Installs GH0ST_B0Y Host for the current user (no sudo): the app with its chain node, its icon and a menu entry.
 set -e
 cd "$(dirname "$0")"
-BIN="$HOME/.local/bin"; APPS="$HOME/.local/share/applications"; ICONS="$HOME/.local/share/icons/hicolor/256x256/apps"
-mkdir -p "$BIN" "$APPS" "$ICONS"
-install -m 755 gh0st-host "$BIN/gh0st-host"
+BIN="$HOME/.local/bin"; LIB="$HOME/.local/lib/gh0st-host"; APPS="$HOME/.local/share/applications"; ICONS="$HOME/.local/share/icons/hicolor/256x256/apps"
+mkdir -p "$BIN" "$APPS" "$ICONS" "$LIB"
+rm -f "$LIB/gh0st-host"; rm -rf "$LIB/node"   # a running copy keeps working until it is quit
+cp -r gh0st-host node "$LIB/"
+ln -sf "$LIB/gh0st-host" "$BIN/gh0st-host"
 install -m 644 gh0st-host.png "$ICONS/gh0st-host.png"
 cat > "$APPS/gh0st-host.desktop" <<DESK
 [Desktop Entry]

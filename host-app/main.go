@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bufio"
 	"flag"
 	"fmt"
 	"io"
@@ -20,6 +21,21 @@ import (
 var appLog = log.New(os.Stderr, "", log.LstdFlags)
 
 func main() {
+	if len(os.Args) > 3 && os.Args[1] == "--keep" { // see group_linux.go
+		os.Exit(keepMain(os.Args[2], os.Args[3:]))
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--throttle" { // see limits.go
+		signal.Ignore(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		lines := make(chan string)
+		go func() {
+			for s := bufio.NewScanner(os.Stdin); s.Scan(); {
+				lines <- s.Text()
+			}
+			close(lines)
+		}()
+		throttleMain(lines)
+		return
+	}
 	background := flag.Bool("background", false, "start without opening the dashboard window (used at login)")
 	headless := flag.Bool("headless", false, "no window; log to the terminal (servers). Implies sharing if a token is set")
 	token := flag.String("token", "", "agent token from the website's Contribute page (saved for next time)")
@@ -67,6 +83,7 @@ func main() {
 	srv.host = host
 	host.power.Start()
 	host.Refresh()
+	go host.Background()
 	go func() {
 		if err := srv.Serve(l); err != nil && err != http.ErrServerClosed {
 			appLog.Printf("dashboard server: %v", err)
@@ -100,7 +117,7 @@ func main() {
 	case <-srv.quit:
 	}
 	host.logf("info", "Quitting")
-	host.Stop()
+	host.Close()
 	host.power.Stop()
 }
 

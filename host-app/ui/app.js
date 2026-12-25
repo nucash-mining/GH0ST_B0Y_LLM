@@ -72,14 +72,20 @@
   };
 
   const COMPONENTS = [
-    ['vram', 'GPU memory', 'GB', 'Decides which models you can serve. Shared memory holds the model while sharing is on.'],
-    ['cpu', 'CPU threads', 'threads', 'Most threads a job may use (Ollama num_thread).'],
-    ['ram', 'System RAM', 'GB', 'For CPU-only models and long prompts.'],
-    ['storage', 'Disk for models', 'GB', 'Model downloads are 1 to 45 GB each.'],
-    ['bandwidth', 'Upload speed', 'Mbps', 'Enter your connection\'s upload speed; it can\'t be measured without a speed test.'],
+    ['vram', 'GPU memory', 'GB', 'The most GPU memory a model or science may hold. 0 means the GPU is not used.'],
+    ['gpuShare', 'GPU speed', '%', 'The share of the time shared work may use the GPU. Lower keeps it cooler and slower.'],
+    ['cpu', 'CPU threads', 'threads', 'Shared work can only run on this many.'],
+    ['ram', 'RAM', 'GB', 'A program that needs more is stopped.'],
+    ['storage', 'Storage', 'GB', 'Models, chains and science data. Downloads that don\'t fit are refused.'],
+    ['bandwidth', 'Upload speed', 'Mbps', 'The fastest this app sends to others. 0 counts as 1 Mbps.'],
   ];
   function maxFor(id, hw) {
-    return { vram: hw.vramGb || 48, cpu: hw.threads || 16, ram: hw.ramGb || 64, storage: Math.max(10, hw.diskFreeGb || 100), bandwidth: 1000 }[id];
+    return { gpuShare: 100, vram: hw.vramGb || 0, cpu: hw.threads || 16, ram: hw.ramGb || 64, storage: Math.max(10, (hw.diskFreeGb || 0) + Math.floor((S.used?.storage || 0) / 1e9)), bandwidth: 1000 }[id];
+  }
+  const LOW = { cpu: 1, ram: 2, gpuShare: 10 };
+  function usedText(id) {
+    const u = S.used || {}, gib = (b) => (b / 2 ** 30).toFixed(1);
+    return { vram: ` Using ${gib(u.vram || 0)} GB now.`, ram: ` Using ${gib(u.ram || 0)} GB now.`, storage: ` Using ${((u.storage || 0) / 1e9).toFixed(1)} GB now.` }[id] || '';
   }
   function renderAlloc(a) {
     const box = $('alloc'); box.replaceChildren();
@@ -87,19 +93,19 @@
       const max = maxFor(id, S.hardware);
       const val = Math.min(a[id] ?? 0, max);
       const out = el('span', { class: 'v', text: `${val} ${unit}` });
-      const r = el('input', { type: 'range', min: '0', max: String(max), step: '1', value: String(val), id: `al-${id}` });
+      const r = el('input', { type: 'range', min: String(LOW[id] || 0), max: String(max), 'aria-label': label, step: '1', value: String(val), id: `al-${id}` });
       r.addEventListener('input', () => { out.textContent = `${r.value} ${unit}`; allocDirty = true; });
-      box.append(el('div', { class: 'a' }, el('span', { text: label }), r, out, el('span', { class: 'd', text: desc })));
+      box.append(el('div', { class: 'a' }, el('span', { text: label }), r, out, el('span', { class: 'd', text: desc + usedText(id) })));
     }
   }
   $('allocSave').onclick = async () => {
-    const allocation = Object.fromEntries(COMPONENTS.map(([id]) => [id, Number($(`al-${id}`).value)]));
+    const { gpuShare, ...allocation } = Object.fromEntries(COMPONENTS.map(([id]) => [id, Number($(`al-${id}`).value)]));
     try {
-      await api('/api/config', { allocation, hoursPerDay: Number($('hours').value), kwhPrice: Number($('kwh').value), autoPull: $('autoPull').checked });
-      allocDirty = prefsDirty = false; $('allocMsg').textContent = 'Saved. Applies at the next heartbeat (within a minute).'; refresh();
+      await api('/api/config', { allocation, gpuShare, hoursPerDay: Number($('hours').value), kwhPrice: Number($('kwh').value), autoPull: $('autoPull').checked });
+      allocDirty = prefsDirty = false; $('allocMsg').textContent = 'Saved. The new limits are being applied.'; refresh();
     } catch (e) { $('allocMsg').textContent = e.message; }
   };
-  $('allocSuggest').onclick = () => { renderAlloc(S.suggested); allocDirty = true; };
+  $('allocSuggest').onclick = () => { renderAlloc({ ...S.suggested, gpuShare: S.config.gpuShare }); allocDirty = true; };
   $('hwShare').onclick = async () => {
     try {
       await api('/api/config', { allocation: S.suggested, ackHardware: true });
@@ -108,6 +114,17 @@
   };
   $('hwLater').onclick = async () => { await api('/api/config', { ackHardware: true }).catch(() => {}); refresh(); };
   for (const id of ['hours', 'kwh', 'autoPull']) $(id).addEventListener('input', () => { prefsDirty = true; });
+
+  let signing = false;
+  const post = async (path, body) => { try { const r = await api(path, body); banner(r.ok ? '' : r.error); return r.ok; } catch (e) { banner(e.message); } finally { refresh(); } };
+  $('nodeOn').onchange = $('nodeOpen').onchange = () => post('/api/node', { on: $('nodeOn').checked, open: $('nodeOpen').checked });
+  $('sciOn').onchange = (e) => post('/api/science', { on: e.target.checked });
+  $('sciSave').onclick = async () => {
+    const k = $('sciKey').value.trim(); if (!k) return;
+    signing = true; $('sciSave').disabled = true; banner('Signing in to Kessler@Home. This can take a minute and a half.', true);
+    if (await post('/api/science', { on: true, key: k })) { $('sciKey').value = ''; banner('Signed in to Kessler@Home.', true); }
+    signing = false; refresh();
+  };
 
   function render() {
     const s = S, me = s.me || null, hw = s.hardware;
@@ -133,11 +150,11 @@
     if (o.running) {
       ob.append(el('p', { class: 'ok', text: `Running${o.version ? ` (version ${o.version})` : ''}` }), el('p', { class: 'mut', text: `${(o.models || []).length} model(s) installed` }));
     } else if (o.installed) {
-      ob.append(el('p', { class: 'warn', text: 'Installed, not running.' }), el('button', { text: 'Start Ollama', onclick: async () => { const r = await api('/api/ollama/start', {}).catch(e => ({ error: e.message })); if (r.error) banner(r.error); refresh(); } }));
+      ob.append(el('p', { class: 'warn', text: 'Ready. It starts when you share.' }), el('button', { text: 'Start now', onclick: async () => { const r = await api('/api/ollama/start', {}).catch(e => ({ error: e.message })); if (r.error) banner(r.error); refresh(); } }));
     } else {
       const isWin = hw.os === 'windows';
       ob.append(
-        el('p', { class: 'bad', text: 'Ollama is not installed. It runs the models; this app gives them to the network.' }),
+        el('p', { class: 'bad', text: 'Ollama is not installed. This app needs it to run the models.' }),
         isWin
           ? el('button', { class: 'primary', text: 'Get Ollama for Windows', 'data-open': 'https://ollama.com/download/windows' })
           : el('p', {}, 'Install it with the official script, then press Refresh: ', el('code', { text: 'curl -fsSL https://ollama.com/install.sh | sh' })),
@@ -182,7 +199,20 @@
     $('hwgrew').hidden = !s.hardwareGrew;
     if (s.hardwareGrew) $('hwgrewText').textContent = `Since you last chose what to share: ${s.hardwareGrew}.`;
 
-    if (!allocDirty) renderAlloc(s.config.allocation || s.suggested);
+    $('softRam').hidden = !s.used || !s.used.ram || s.used.hardRam;
+    if (!allocDirty && !document.activeElement?.id?.startsWith('al-')) renderAlloc({ ...(s.config.allocation || s.suggested), gpuShare: s.config.gpuShare });
+
+    const nd = s.node, info = nd.info;
+    $('nodeOn').checked = nd.on; $('nodeOn').disabled = !nd.installed; $('nodeOpen').checked = nd.open; $('nodeOpen').disabled = !nd.on;
+    $('nodeOpenHint').textContent = nd.open ? `Others connect on port ${nd.port}. To be reachable from the internet, your router must forward it to this computer.` : '';
+    const peers = info?.peers || [], synced = peers.filter(p => !p.last_error && p.last_seen);
+    $('nodeState').textContent = !nd.installed ? 'The chain node is missing: keep the node folder next to the app.' : !nd.on ? 'Off.' : !info ? 'Starting.' : !info.genesisOk ? 'These chains do not match the network.' : synced.length ? `Running, in step with ${synced.length === 1 ? 'one other node' : synced.length + ' other nodes'}.` : 'Running. Not connected to another node yet.';
+    const ch = tbody('chains');
+    for (const c of info?.chains || []) ch.append(tr({ cpu: 'CPU', gpu: 'GPU' }[c.name] || c.name[0].toUpperCase() + c.name.slice(1), c.blocks));
+
+    const sc = s.science, ss = sc.state;
+    $('sciOn').checked = sc.on; $('sciOn').disabled = !ss.installed; $('sciBoinc').hidden = ss.installed; $('sciSave').disabled = !ss.installed || signing;
+    $('sciState').textContent = !sc.on ? 'Off.' : `${ss.status ? ss.status[0].toUpperCase() + ss.status.slice(1) : 'Starting'}.${ss.account ? ` Signed in as ${ss.account}, ${Math.round(ss.credit).toLocaleString()} credit.` : ''}`;
     if (!prefsDirty) { $('hours').value = s.config.hoursPerDay; $('kwh').value = s.config.kwhPrice; $('autoPull').checked = !!s.config.autoPull; }
 
     // earnings

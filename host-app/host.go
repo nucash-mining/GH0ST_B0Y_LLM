@@ -2,8 +2,12 @@ package main
 
 import (
 	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,6 +21,18 @@ type Host struct {
 	cfg    *Config
 	ollama *Ollama
 	power  *PowerMeter
+
+	group    *Group    // everything the app runs, under the shared CPU and RAM limits
+	throttle *Throttle // GPU time
+	upload   *Bucket
+	science  *Science
+	engineMu sync.Mutex
+	nodeKey  string
+	nodeInfo json.RawMessage
+	openSrv  *http.Server
+	used     Usage
+	noGPU    sync.Map // models that went over the GPU memory share
+	closing  chan struct{}
 
 	mu         sync.Mutex
 	hw         Hardware
@@ -41,6 +57,14 @@ type Host struct {
 	meErr      string
 	stop       chan struct{}
 	wg         sync.WaitGroup
+}
+
+// Usage is what the app and everything it runs use now, next to the limits.
+type Usage struct {
+	RAM     int64 `json:"ram"`
+	VRAM    int64 `json:"vram"`
+	Storage int64 `json:"storage"`
+	HardRAM bool  `json:"hardRam"`
 }
 
 type PullState struct {
@@ -73,7 +97,9 @@ type LogLine struct {
 }
 
 func NewHost(cfg *Config) *Host {
-	h := &Host{cfg: cfg, ollama: NewOllama(cfg.OllamaURL), power: &PowerMeter{}, status: "stopped", pulls: map[string]*PullState{}}
+	h := &Host{cfg: cfg, ollama: NewOllama(fmt.Sprintf("http://127.0.0.1:%d", enginePort)), power: &PowerMeter{}, status: "stopped", pulls: map[string]*PullState{},
+		group: NewGroup(), throttle: &Throttle{}, upload: uploads, closing: make(chan struct{}), nodeKey: randomKey()}
+	h.science = &Science{h: h}
 	h.loadJobs()
 	return h
 }
@@ -89,7 +115,7 @@ func (h *Host) logf(kind, format string, a ...any) {
 	appLog.Printf("[%s] %s", kind, line.Msg)
 }
 
-func modelsDir() string {
+func userModelsDir() string {
 	if d := os.Getenv("OLLAMA_MODELS"); d != "" {
 		return d
 	}
@@ -99,7 +125,7 @@ func modelsDir() string {
 
 // Refresh re-reads hardware and Ollama (cheap; called by the dashboard and the loops).
 func (h *Host) Refresh() {
-	hw := detectHardware(modelsDir())
+	hw := detectHardware(h.modelsDir())
 	hw.PowerMeter = hw.PowerMeter && h.power.Available()
 	up := h.ollama.Running()
 	var models []OllamaModel
@@ -157,22 +183,26 @@ func (h *Host) AckHardware() {
 	_ = h.cfg.save()
 }
 
+// modelNames lists the models that fit what is shared; the network only sends jobs for these.
 func (h *Host) modelNames() []string {
+	a := h.allocation()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := make([]string, 0, len(h.models))
 	for _, m := range h.models {
-		out = append(out, m.Name)
+		if fits(m.Size, a) {
+			out = append(out, m.Name)
+		}
 	}
 	return out
 }
 
 func (h *Host) allocation() Allocation {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if h.cfg.Allocation != nil {
 		return *h.cfg.Allocation
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	return suggestedAllocation(h.hw)
 }
 
@@ -191,9 +221,9 @@ func (h *Host) Start() error {
 	h.stop = make(chan struct{})
 	h.mu.Unlock()
 
-	if !h.ollama.Running() {
-		h.logf("info", "Starting Ollama...")
-		if err := h.ollama.Serve(); err != nil {
+	if !h.ollama.Running() || !h.group.running("model engine") {
+		h.logf("info", "Starting the model engine...")
+		if err := h.StartEngine(); err != nil {
 			h.logf("error", "%v", err)
 			h.setError(err.Error())
 			h.mu.Lock()
@@ -203,11 +233,50 @@ func (h *Host) Start() error {
 		}
 	}
 	h.Refresh()
-	h.logf("ok", "Sharing started")
-	h.wg.Add(2)
-	go h.heartbeatLoop()
-	go h.jobLoop()
+	h.wg.Add(1)
+	go func() {
+		defer h.wg.Done()
+		if !h.prepareGPU() {
+			return
+		}
+		h.logf("ok", "Sharing started")
+		h.wg.Add(2)
+		go h.heartbeatLoop()
+		go h.jobLoop()
+	}()
 	return nil
+}
+
+// prepareGPU loads a model once before the network may send jobs: on some GPUs the driver has to
+// compile the engine's code the first time, which takes minutes and would make the first job fail.
+// It returns false if sharing was stopped meanwhile.
+func (h *Host) prepareGPU() bool {
+	names := h.modelNames()
+	if len(names) == 0 || h.allocation().VRAM <= 0 {
+		return true
+	}
+	h.mu.Lock()
+	h.status = "preparing"
+	stop := h.stop
+	h.mu.Unlock()
+	h.logf("info", "Preparing the GPU. The first time this can take several minutes")
+	h.science.YieldGPU()
+	t0 := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- h.ollama.Load(ctx, names[0]) }()
+	select {
+	case <-stop:
+		return false
+	case err := <-done:
+		if err != nil {
+			h.logf("warn", "The GPU could not be prepared (%v); jobs may be slow at first", err)
+		} else {
+			h.logf("ok", "GPU ready after %.0f s", time.Since(t0).Seconds())
+		}
+	}
+	return true
 }
 
 func (h *Host) Stop() {
@@ -220,6 +289,7 @@ func (h *Host) Stop() {
 	close(h.stop)
 	h.mu.Unlock()
 	h.wg.Wait()
+	h.group.stop("model engine")
 	h.logf("info", "Sharing stopped")
 }
 
@@ -250,7 +320,7 @@ func (h *Host) beat() {
 	h.mu.Unlock()
 	alloc := h.allocation()
 	b := Beat{
-		OllamaURL: "http://localhost:11434", Models: h.modelNames(), AgentVersion: "app-" + appVersion,
+		OllamaURL: h.ollama.Base, Models: h.modelNames(), AgentVersion: "app-" + appVersion,
 		GPUModel: hw.GPU, CPUModel: hw.CPU, VRAMGB: hw.VRAMGB, RAMGB: hw.RAMGB, StorageGB: hw.DiskFreeGB,
 		Allocation: &alloc, HoursPerDay: h.cfg.HoursPerDay,
 	}
@@ -279,7 +349,7 @@ func (h *Host) beat() {
 			have[strings.TrimSuffix(m.Name, ":latest")] = true
 		}
 		for _, m := range r.RecommendedModels {
-			if !have[m] {
+			if p := h.pulls[m]; !have[m] && (p == nil || p.Error == "") { // a failed one waits for the owner
 				go h.Pull(m)
 				break // one download at a time
 			}
@@ -330,7 +400,19 @@ func (h *Host) runJob(job *Job) {
 	alloc := h.allocation()
 	h.logf("info", "Job %s: %s", short(job.ID), job.Model)
 	t0 := time.Now()
-	res, err := h.ollama.Chat(job.Model, job.Messages, jobOptions(job.Options, alloc.CPU))
+	if _, over := h.noGPU.Load(job.Model); over {
+		alloc.VRAM = 0
+	}
+	if alloc.VRAM > 0 {
+		h.science.YieldGPU()
+	}
+	if !h.group.running("model engine") { // it was stopped for using too much RAM, or it crashed
+		if err := h.StartEngine(); err != nil {
+			h.logf("error", "%v", err)
+		}
+	}
+	t0 = time.Now()
+	res, err := h.ollama.Chat(job.Model, job.Messages, jobOptions(job.Options, alloc))
 	t1 := time.Now()
 	rec := JobRecord{ID: job.ID, At: t0, Model: job.Model, Seconds: t1.Sub(t0).Seconds()}
 	if w, ok := h.power.Average(t0, t1); ok {
@@ -400,11 +482,7 @@ func (h *Host) Pull(model string) {
 	h.pulls[model] = st
 	h.mu.Unlock()
 	h.logf("info", "Downloading %s...", model)
-	err := h.ollama.Pull(model, func(status string, done, total int64) {
-		h.mu.Lock()
-		st.Status, st.Done, st.Total = status, done, total
-		h.mu.Unlock()
-	})
+	err := h.pull(model, st)
 	h.mu.Lock()
 	st.Active = false
 	if err != nil {
@@ -480,4 +558,174 @@ func (h *Host) energyByModel() []ModelEnergy {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Jobs > out[j].Jobs })
 	return out
+}
+
+func randomKey() string {
+	b := make([]byte, 24)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// pull downloads a model if it fits the storage share, and stops it if the share fills up on the way.
+func (h *Host) pull(model string, st *PullState) error {
+	size, err := modelSize(model)
+	if err != nil {
+		return err
+	}
+	if left := h.storageLeft(); size > left {
+		return fmt.Errorf("it needs %.1f GB and %.1f GB of your storage share is left", float64(size)/1e9, float64(max(0, left))/1e9)
+	}
+	if !fits(size, h.allocation()) {
+		return fmt.Errorf("it is %.1f GB, more than the GPU memory and RAM you share can run", float64(size)/1e9)
+	}
+	if err := h.StartEngine(); err != nil {
+		return err
+	}
+	next := time.Now().Add(5 * time.Second)
+	return h.ollama.Pull(model, func(status string, done, total int64) error {
+		h.mu.Lock()
+		st.Status, st.Done, st.Total = status, done, total
+		h.mu.Unlock()
+		if time.Now().After(next) {
+			next = time.Now().Add(5 * time.Second)
+			if h.storageLeft() < 0 {
+				return fmt.Errorf("stopped: the storage share is full")
+			}
+		}
+		return nil
+	})
+}
+
+func (h *Host) busy() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.currentJob != ""
+}
+
+// limitGPUTime holds back the programs that use the GPU: the engine's model runners and science tasks.
+func (h *Host) limitGPUTime() {
+	h.mu.Lock()
+	share := h.cfg.GPUShare
+	h.mu.Unlock()
+	if share >= 100 {
+		h.throttle.Set(100, nil)
+		return
+	}
+	table := processTable()
+	var pids []int
+	for _, id := range h.group.Pids("model engine") {
+		for _, p := range table { // runners are what the engine itself starts
+			if p.pid == id && h.group.parentIs(p.ppid, "ollama", table) {
+				pids = append(pids, id)
+			}
+		}
+	}
+	if h.group.running("science") && !h.science.paused.Load() {
+		h.science.st.Lock()
+		roots := h.science.gpuPids
+		h.science.st.Unlock()
+		pids = append(pids, descendants(roots, table)...)
+	}
+	h.throttle.Set(share, pids)
+}
+
+func (g *Group) parentIs(pid int, name string, table []procInfo) bool {
+	for _, p := range table {
+		if p.pid == pid {
+			return strings.HasPrefix(strings.ToLower(p.name), name)
+		}
+	}
+	return false
+}
+
+// checkGPUMemory unloads a model that holds more GPU memory than shared, and runs it on the CPU from then on.
+func (h *Host) checkGPUMemory() int64 {
+	limit := int64(h.allocation().VRAM) << 30
+	var vram int64
+	for _, m := range h.ollama.Loaded() {
+		vram += m.SizeVRAM
+		if m.SizeVRAM > limit && !h.busy() {
+			h.logf("warn", "%s used %.1f GB of GPU memory, over the %d GB you share. It runs without the GPU from now on", m.Name, float64(m.SizeVRAM)/(1<<30), limit>>30)
+			h.noGPU.Store(m.Name, true)
+			h.ollama.Unload(m.Name)
+		}
+	}
+	return max(vram, gpuMemory(h.group.Pids("")))
+}
+
+// Background keeps the chain node and science as the owner set them, and measures what is used.
+func (h *Host) Background() {
+	h.upload.Set(h.allocation().Bandwidth)
+	go h.group.Watch(h.closing, func(m string) { h.logf("warn", "%s", m) })
+	go func() { // the engine starts a new program for each model, so look for them often
+		for {
+			h.limitGPUTime()
+			select {
+			case <-h.closing:
+				return
+			case <-time.After(time.Second):
+			}
+		}
+	}()
+	hard := h.group.HardRAM()
+	var storage int64
+	nodeTry, nodeSaid := time.Time{}, ""
+	for i := 0; ; i++ {
+		if i%12 == 0 {
+			storage = h.StorageUsed()
+		}
+		if h.cfg.Node.On && !h.group.running("chain node") && time.Now().After(nodeTry) {
+			nodeTry = time.Now().Add(10 * time.Second)
+			if err := h.StartNode(); err != nil && err.Error() != nodeSaid {
+				nodeSaid = err.Error()
+				h.logf("error", "Chain node: %v", err)
+			} else if err == nil {
+				nodeSaid = ""
+			}
+		}
+		h.science.look()
+		h.readNode()
+		u := Usage{h.group.Used(), h.checkGPUMemory(), storage, hard}
+		h.mu.Lock()
+		h.used = u
+		h.mu.Unlock()
+		select {
+		case <-h.closing:
+			return
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
+// ApplyLimits restarts what is running, so that new limits hold for all of it at once.
+func (h *Host) ApplyLimits() {
+	h.upload.Set(h.allocation().Bandwidth)
+	h.noGPU.Range(func(k, _ any) bool { h.noGPU.Delete(k); return true })
+	h.mu.Lock()
+	sharing := h.sharing
+	h.mu.Unlock()
+	h.Stop()
+	h.StopNode()
+	h.science.Stop()
+	h.group.StopAll()
+	if sharing {
+		if err := h.Start(); err != nil {
+			h.logf("error", "%v", err)
+		}
+	}
+	if h.cfg.Node.On {
+		if err := h.StartNode(); err != nil {
+			h.logf("error", "Chain node: %v", err)
+		}
+	}
+	h.logf("ok", "New limits are active")
+}
+
+// Close stops everything the app started.
+func (h *Host) Close() {
+	close(h.closing)
+	h.Stop()
+	h.closeNode()
+	h.throttle.Close()
+	h.group.StopAll()
 }

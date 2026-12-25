@@ -20,14 +20,24 @@ type Allocation struct {
 type Config struct {
 	API         string      `json:"api"`
 	Token       string      `json:"token"`
-	OllamaURL   string      `json:"ollamaUrl"`
+	OllamaURL   string      `json:"ollamaUrl,omitempty"`
 	Allocation  *Allocation `json:"allocation,omitempty"`
 	HoursPerDay int         `json:"hoursPerDay"`
 	KwhPrice    float64     `json:"kwhPrice"` // the operator's electricity price, USD per kWh
 	Sharing     bool        `json:"sharing"`  // resume sharing when the app starts
 	AutoPull    bool        `json:"autoPull"` // download the models the network recommends
 	Port        int         `json:"port"`
-	HwSeen      *HwSeen     `json:"hwSeen,omitempty"` // hardware when the operator last chose what to share
+	ModelsDir   string      `json:"modelsDir,omitempty"` // where shared models are kept
+	GPUShare    int         `json:"gpuShare"`            // percent of the time shared work may use the GPU
+	Science     bool        `json:"science"`             // GooseCoin science while no LLM job needs the GPU
+	Node        NodeConfig  `json:"node"`                // the 7 hardware chains
+	HwSeen      *HwSeen     `json:"hwSeen,omitempty"`    // hardware when the operator last chose what to share
+}
+
+type NodeConfig struct {
+	On    bool     `json:"on"`
+	Open  bool     `json:"open"`            // let other computers copy the chains from this one
+	Peers []string `json:"peers,omitempty"` // default: the network's own node
 }
 
 // HwSeen is the hardware the operator last saw, so the app can notice an upgrade.
@@ -57,15 +67,16 @@ func configDir() string {
 func configPath() string { return filepath.Join(configDir(), "config.json") }
 
 func loadConfig() *Config {
-	c := &Config{API: defaultAPI, OllamaURL: "http://127.0.0.1:11434", HoursPerDay: 24, KwhPrice: 0.11, Port: defaultPort}
+	c := &Config{API: defaultAPI, HoursPerDay: 24, GPUShare: 100, KwhPrice: 0.11, Port: defaultPort}
 	if b, err := os.ReadFile(configPath()); err == nil {
 		_ = json.Unmarshal(b, c)
 	}
 	if c.API == "" {
 		c.API = defaultAPI
 	}
-	if c.OllamaURL == "" {
-		c.OllamaURL = "http://127.0.0.1:11434"
+	c.OllamaURL = "" // up to 1.0 the app used the owner's Ollama, where limits can't be enforced
+	if c.GPUShare < 10 || c.GPUShare > 100 {
+		c.GPUShare = 100
 	}
 	if c.HoursPerDay < 1 || c.HoursPerDay > 24 {
 		c.HoursPerDay = 24

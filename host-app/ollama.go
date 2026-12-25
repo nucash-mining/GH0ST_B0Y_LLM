@@ -16,7 +16,6 @@ import (
 type Ollama struct {
 	Base   string
 	client *http.Client
-	served *exec.Cmd // `ollama serve` started by this app, if any
 }
 
 type OllamaModel struct {
@@ -71,54 +70,38 @@ func (o *Ollama) Version() string {
 
 // FindBinary returns the ollama executable, if it is installed.
 func FindBinary() string {
+	all := ollamaCandidates()
 	if p, err := exec.LookPath("ollama"); err == nil {
-		return p
+		all = append([]string{p}, all...)
 	}
-	for _, p := range ollamaCandidates() {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+	first := ""
+	for _, p := range all {
+		if st, err := os.Stat(p); err != nil || st.IsDir() {
+			continue
+		}
+		if hasLibs(p) {
 			return p
 		}
-	}
-	return ""
-}
-
-// Serve starts `ollama serve` in the background if Ollama is installed but not running.
-func (o *Ollama) Serve() error {
-	if o.Running() {
-		return nil
-	}
-	bin := FindBinary()
-	if bin == "" {
-		return errors.New("Ollama is not installed")
-	}
-	cmd := exec.Command(bin, "serve")
-	hideWindow(cmd)
-	cmd.Env = append(os.Environ(), "OLLAMA_HOST="+trimScheme(o.Base))
-	logf, _ := os.OpenFile(filepath.Join(configDir(), "ollama.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if logf != nil {
-		cmd.Stdout, cmd.Stderr = logf, logf
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	o.served = cmd
-	go func() { _ = cmd.Wait() }()
-	for i := 0; i < 40; i++ {
-		time.Sleep(500 * time.Millisecond)
-		if o.Running() {
-			return nil
+		if first == "" {
+			first = p
 		}
 	}
-	return errors.New("Ollama did not start; see ollama.log in the app's folder")
+	return first
 }
 
-func trimScheme(u string) string {
-	for _, p := range []string{"http://", "https://"} {
-		if len(u) > len(p) && u[:len(p)] == p {
-			return u[len(p):]
+// hasLibs tells a full install from a bare program file, which can only use the CPU.
+func hasLibs(bin string) bool { return hasLib(bin, "") }
+
+func hasLib(bin, name string) bool {
+	if r, err := filepath.EvalSymlinks(bin); err == nil {
+		bin = r
+	}
+	for _, d := range []string{"../lib/ollama", "lib/ollama"} {
+		if st, err := os.Stat(filepath.Join(filepath.Dir(bin), d, name)); err == nil && st.IsDir() {
+			return true
 		}
 	}
-	return u
+	return false
 }
 
 type ChatResult struct {
@@ -160,7 +143,7 @@ func (o *Ollama) Chat(model string, messages json.RawMessage, options map[string
 }
 
 // Pull downloads a model through the local Ollama, reporting progress.
-func (o *Ollama) Pull(model string, progress func(status string, done, total int64)) error {
+func (o *Ollama) Pull(model string, progress func(status string, done, total int64) error) error {
 	b, _ := json.Marshal(map[string]any{"model": model, "name": model, "stream": true}) // "name" for older Ollama
 	c := &http.Client{Timeout: 0}
 	r, err := c.Post(o.Base+"/api/pull", "application/json", bytes.NewReader(b))
@@ -183,14 +166,16 @@ func (o *Ollama) Pull(model string, progress func(status string, done, total int
 		if ev.Error != "" {
 			return errors.New(ev.Error)
 		}
-		progress(ev.Status, ev.Completed, ev.Total)
+		if err := progress(ev.Status, ev.Completed, ev.Total); err != nil {
+			return err // closing the connection stops the download
+		}
 	}
 	return s.Err()
 }
 
 // jobOptions keeps only randomness and length: a job can never change threads, context size,
 // GPU use or anything else about how this machine runs Ollama.
-func jobOptions(raw map[string]any, cpuThreads int) map[string]any {
+func jobOptions(raw map[string]any, a Allocation) map[string]any {
 	out := map[string]any{}
 	num := func(k string) (float64, bool) {
 		v, ok := raw[k]
@@ -222,8 +207,9 @@ func jobOptions(raw map[string]any, cpuThreads int) map[string]any {
 		}
 		out["num_predict"] = n
 	}
-	if cpuThreads > 0 {
-		out["num_thread"] = cpuThreads
+	out["num_thread"] = max(1, a.CPU)
+	if a.VRAM <= 0 {
+		out["num_gpu"] = 0
 	}
 	return out
 }

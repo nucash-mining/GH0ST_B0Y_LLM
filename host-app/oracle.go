@@ -2,18 +2,31 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
 )
 
-const appVersion = "1.0.0"
+const appVersion = "2.0.0"
 
 // Cloudflare in front of the oracle rejects default library user agents.
 var userAgent = "GH0ST_B0Y-host-app/" + appVersion + " (+https://llm.wattxchange.app/docs/hosting)"
+
+// Everything sent to the network goes through the shared upload speed.
+var uploads = &Bucket{mbps: 1}
+var uploadTransport = &http.Transport{Proxy: http.ProxyFromEnvironment, TLSHandshakeTimeout: 15 * time.Second, ResponseHeaderTimeout: 40 * time.Second, IdleConnTimeout: 90 * time.Second,
+	DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := (&net.Dialer{Timeout: 15 * time.Second}).DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return slowConn{c, uploads}, nil
+	}}
 
 type Oracle struct {
 	Base   string
@@ -22,7 +35,7 @@ type Oracle struct {
 }
 
 func NewOracle(base, token string) *Oracle {
-	return &Oracle{Base: strings.TrimRight(base, "/"), Token: token, client: &http.Client{Timeout: 30 * time.Second}}
+	return &Oracle{Base: strings.TrimRight(base, "/"), Token: token, client: &http.Client{Timeout: 5 * time.Minute, Transport: uploadTransport}}
 }
 
 func (o *Oracle) do(method, path string, body any, out any) error {

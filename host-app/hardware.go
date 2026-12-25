@@ -11,6 +11,7 @@ type Hardware struct {
 	GPU        string `json:"gpu"`
 	GPUVendor  string `json:"gpuVendor"` // nvidia | amd | other | ""
 	VRAMGB     int    `json:"vramGb"`
+	GPUs       int    `json:"gpus"`
 	CPU        string `json:"cpu"`
 	Threads    int    `json:"threads"`
 	RAMGB      int    `json:"ramGb"`
@@ -42,7 +43,7 @@ func detectHardware(modelsDir string) Hardware {
 			total += int(mib/1024 + 0.5)
 		}
 		if len(names) > 0 {
-			h.GPU, h.GPUVendor, h.VRAMGB, h.PowerMeter = strings.Join(names, " + "), "nvidia", total, true
+			h.GPU, h.GPUVendor, h.VRAMGB, h.PowerMeter, h.GPUs = strings.Join(names, " + "), "nvidia", total, true, len(names)
 		}
 	}
 	if h.GPU == "" {
@@ -56,7 +57,7 @@ func detectHardware(modelsDir string) Hardware {
 
 // suggestedAllocation shares most of the machine but leaves room for the operator.
 func suggestedAllocation(h Hardware) Allocation {
-	a := Allocation{VRAM: h.VRAMGB, CPU: h.Threads - 2, RAM: h.RAMGB / 2, Storage: h.DiskFreeGB / 2, Bandwidth: 0}
+	a := Allocation{VRAM: h.VRAMGB, CPU: h.Threads - 2, RAM: max(minRAM, h.RAMGB/2), Storage: h.DiskFreeGB / 2, Bandwidth: 0}
 	if a.CPU < 1 {
 		a.CPU = 1
 	}
