@@ -320,7 +320,7 @@ func (h *Host) beat() {
 	h.mu.Unlock()
 	alloc := h.allocation()
 	b := Beat{
-		OllamaURL: h.ollama.Base, Models: h.modelNames(), AgentVersion: "app-" + appVersion,
+		OllamaURL: h.ollama.Base, Models: h.modelNames(), AgentVersion: appVersion,
 		GPUModel: hw.GPU, CPUModel: hw.CPU, VRAMGB: hw.VRAMGB, RAMGB: hw.RAMGB, StorageGB: hw.DiskFreeGB,
 		Allocation: &alloc, HoursPerDay: h.cfg.HoursPerDay,
 	}

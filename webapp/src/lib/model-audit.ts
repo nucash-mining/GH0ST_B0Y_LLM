@@ -230,6 +230,7 @@ export async function scoreAudits(): Promise<void> {
 
 const versionAtLeast = (v: string | null | undefined, min: string) => {
   if (!v) return false;
+  if (v.startsWith('app-')) return true;   // the desktop app has its own numbering, and every release can be audited
   const a = v.split('.').map(Number), b = min.split('.').map(Number);
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
     if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
