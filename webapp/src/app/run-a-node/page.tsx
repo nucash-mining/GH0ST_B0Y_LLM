@@ -12,7 +12,7 @@ const API = 'https://llm-api.wattxchange.app';
 
 const APP_DL = (process.env.NEXT_PUBLIC_DOWNLOADS_BASE || '/downloads').replace(/\/$/, '');
 const HOST_APP = [
-  { label: 'Windows 10/11', file: 'gh0st-host-windows-amd64.exe' },
+  { label: 'Windows 10/11 (beta)', file: 'gh0st-host-windows-amd64.zip' },
   { label: 'Linux x86-64', file: 'gh0st-host-linux-amd64.tar.gz' },
   { label: 'Linux ARM64', file: 'gh0st-host-linux-arm64.tar.gz' },
 ];
@@ -70,8 +70,8 @@ export default function RunANodePage() {
         <h2 className="font-mono text-lg font-bold text-ghost-cyan mb-2">Easiest: the GH0ST_B0Y Host app</h2>
         <p className="text-sm text-ghost-muted leading-relaxed mb-4 max-w-2xl">
           One program for Windows and Linux, no Python needed. Paste your agent token, choose what to share, and press
-          Start sharing. It shows every job you serve, your measured electricity cost, your running payout estimate and
-          payouts ready to claim. You still need <a href="https://ollama.com/download" className="text-ghost-green underline">Ollama</a>.
+          Start sharing. The limits you set for GPU, CPU threads, RAM, storage and upload speed hold for everything it
+          runs. It can also do GooseCoin science on the GPU while no LLM job needs it. You still need <a href="https://ollama.com/download" className="text-ghost-green underline">Ollama</a>.
         </p>
         <div className="grid gap-3 sm:grid-cols-3">
           {HOST_APP.map(d => (
@@ -81,6 +81,10 @@ export default function RunANodePage() {
             </a>
           ))}
         </div>
+        <p className="text-xs text-ghost-muted mt-3">
+          Extract the whole download first. The Windows version is new and has had little testing on real PCs yet, so
+          start with low limits. One wallet can run several computers: add each one on Contribute, and give each its own token.
+        </p>
         <p className="text-xs text-ghost-muted mt-3">
           <Link href="/docs/hosting" className="text-ghost-green underline">How hosting, payouts and pricing work</Link>
           {' '}· <a href={`${APP_DL}/SHA256SUMS.txt`} className="text-ghost-green underline">checksums</a>

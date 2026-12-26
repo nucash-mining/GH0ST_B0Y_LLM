@@ -59,7 +59,7 @@ export default function HostingDocs() {
       <H2 id="app">1. Get the GH0ST_B0Y Host app</H2>
       <div className="grid sm:grid-cols-3 gap-3">
         {[
-          ['Windows 10/11 (64-bit)', `${DL}/gh0st-host-windows-amd64.exe`, 'gh0st-host-windows-amd64.exe'],
+          ['Windows 10/11 (64-bit, beta)', `${DL}/gh0st-host-windows-amd64.zip`, 'gh0st-host-windows-amd64.zip'],
           ['Linux (x86-64)', `${DL}/gh0st-host-linux-amd64.tar.gz`, 'gh0st-host-linux-amd64.tar.gz'],
           ['Linux (ARM64)', `${DL}/gh0st-host-linux-arm64.tar.gz`, 'gh0st-host-linux-arm64.tar.gz'],
         ].map(([label, href, file]) => (
@@ -72,12 +72,13 @@ export default function HostingDocs() {
       <p className="font-mono text-[11px] text-ghost-muted">
         Checksums: <a href={`${DL}/SHA256SUMS.txt`} className="text-ghost-cyan hover:underline">SHA256SUMS.txt</a>. Source code:{' '}
         <a href="https://github.com/nucash-mining/GH0ST_B0Y_LLM/tree/main/host-app" className="text-ghost-cyan hover:underline">host-app</a>{' '}
-        (Go, no dependencies). The Windows build is not code-signed yet, so SmartScreen asks you to confirm the first run.
+        (Go). The Windows version is a beta: it has had little testing on real PCs yet. It is not code-signed, so Windows asks you
+        to confirm the first run.
       </p>
       <ol className="list-decimal pl-5 space-y-2 text-sm text-ghost-text/90">
         <li>Install <a href="https://ollama.com/download" className="text-ghost-cyan hover:underline">Ollama</a> (it runs the models). On Linux: <Code>curl -fsSL https://ollama.com/install.sh | sh</Code></li>
         <li>On the <Link href="/contribute" className="text-ghost-cyan hover:underline">Contribute page</Link>, sign in with the wallet that should receive payouts and copy your agent token.</li>
-        <li>Start the app. On Linux, unpack the archive and run <Code>./install.sh</Code> to add it to your app menu. Paste the token, choose what to share, and press Start sharing.</li>
+        <li>Extract the whole download, keep its folder together, and start the app. On Linux, run <Code>./install.sh</Code> to add it to your app menu. Paste the token, choose what to share, and press Start sharing.</li>
       </ol>
       <P>
         The app opens its dashboard in an app window and keeps running in the background when you close it. It detects your
@@ -89,7 +90,7 @@ export default function HostingDocs() {
         Servers without a screen: <Code>gh0st-host --headless --token YOUR_TOKEN</Code> runs it in the terminal and starts
         sharing straight away. The dashboard only listens on 127.0.0.1 and needs a key that only the app window gets, so other
         programs and web pages on your computer can&apos;t control it. The app never installs or runs anything it downloads:
-        models come through your own Ollama, and app updates are your choice.
+        models come through Ollama, and app updates are your choice.
       </P>
 
       <H2 id="jobs">2. How jobs reach your computer</H2>
@@ -97,7 +98,7 @@ export default function HostingDocs() {
         About once a minute the app sends a heartbeat with what you share (GPU memory, CPU threads, RAM, disk) and the models
         Ollama has. The network routes a request to a host that has its model, has room for it in the memory it shares, and
         has passed the model checks (the network sends known prompts to new hosts and spot-checks them later, so a host
-        can&apos;t pretend to run a model it doesn&apos;t). The app picks up the job, runs it on your Ollama with at most the
+        can&apos;t pretend to run a model it doesn&apos;t). The app picks up the job, runs it on Ollama with at most the
         CPU threads you allowed, and returns the reply.
       </P>
 

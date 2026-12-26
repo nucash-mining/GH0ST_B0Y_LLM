@@ -60,16 +60,15 @@ jobs:
           NEXT_PUBLIC_PROVIDER_SHARE: ${{ vars.PROVIDER_SHARE || '0.8' }}
           NEXT_PUBLIC_ETH_PRICE_USD: ${{ vars.ETH_PRICE_USD || '3000' }}  # match ETH_PRICE_USD on the VPS
 
-      # GH0ST_B0Y Host app (Windows + Linux) → /downloads on the site
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.23'
-          cache: false
-
-      - name: Build host app downloads
+      # GH0ST_B0Y Host app (Windows + Linux) → /downloads on the site. host-app/build.sh makes the files;
+      # they are kept in a release because they bundle the chain node from another repository.
+      - name: Host app downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get install -y --no-install-recommends binutils-mingw-w64-x86-64 >/dev/null
-          ../host-app/build.sh out/downloads
+          mkdir -p out/downloads
+          gh release download host-v2.0.0 -R "$GITHUB_REPOSITORY" -D out/downloads
+          cd out/downloads && sha256sum -c SHA256SUMS.txt
 
       - uses: actions/upload-pages-artifact@v3
         with:
