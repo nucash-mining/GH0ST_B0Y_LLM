@@ -244,7 +244,8 @@ export default function HostingDocs() {
       <ul className="list-disc pl-5 space-y-2 text-sm text-ghost-text/90">
         <li><b>You are paid for the subscribers you served.</b> A plan is not pooled with plans other hosts served. Serve more of someone&apos;s requests and you get more of their plan.</li>
         <li><b>Work is weighted by energy,</b> so a host serving long replies is paid for the harder work, and one serving long prompts isn&apos;t overpaid.</li>
-        <li><b>Token counts come from the network,</b> not from hosts.</li>
+        <li><b>Token counts come from the network,</b> not from hosts, and a reply can&apos;t be charged for more tokens than a computer could write in the time it took.</li>
+        <li><b>Claiming more hardware doesn&apos;t pay more.</b> The hourly share is based on the biggest model your computer has passed the checks for, not on the numbers it reports.</li>
         <li><b>No big-model pay without a check.</b> A model the network can&apos;t verify can only serve if it is no bigger than the 7B class, so a host can&apos;t claim a large model while running a small one.</li>
         <li><b>Serving yourself doesn&apos;t pay.</b> A host that buys a plan and sends itself requests gets back at most {share} of what it paid, and less if anyone else served those requests.</li>
         <li><b>Uptime can&apos;t be faked.</b> Each heartbeat counts at most 150 seconds since the previous one. Availability pay only goes to models that nobody used, and only to hosts that passed the model checks.</li>

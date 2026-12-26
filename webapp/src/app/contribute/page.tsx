@@ -39,6 +39,10 @@ function apiBase() {
   return API_BASE || siteUrl();
 }
 
+type Computer = { id: string; name: string; gpuModel: string | null; lastHeartbeat: string | null; agentToken: string | null };
+
+const seenLately = (c: Computer) => !!c.lastHeartbeat && Date.now() - new Date(c.lastHeartbeat).getTime() < 5 * 60_000;
+
 export default function ContributePage() {
   const { data: session, status } = useSession();
   const router = useRouter();
@@ -56,6 +60,8 @@ export default function ContributePage() {
   const [hoursPerDay, setHoursPerDay] = useState(12);
   const [loading, setLoading] = useState(false);
   const [agentToken, setAgentToken] = useState<string | null>(null);
+  const [tokenName, setTokenName] = useState('');
+  const [computers, setComputers] = useState<Computer[]>([]);
   const [error, setError] = useState('');
   const [chainStep, setChainStep] = useState<'idle' | 'connecting' | 'sending' | 'confirming' | 'done'>('idle');
   const [chainNotified, setChainNotified] = useState(false);
@@ -76,6 +82,12 @@ export default function ContributePage() {
   useEffect(() => {
     if (status === 'unauthenticated') router.push('/auth/signin?callbackUrl=/contribute');
   }, [status, router]);
+
+  // Each computer has its own token, so show the ones already on this account.
+  useEffect(() => {
+    if (status !== 'authenticated') return;
+    apiFetch('/api/nodes/my').then(r => r.json()).then(d => setComputers(d.nodes ?? [])).catch(() => {});
+  }, [status, agentToken]);
 
   async function registerOnChain() {
     if (!isConnected) { openConnectModal?.(); return; }
@@ -132,6 +144,7 @@ export default function ContributePage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
+      setTokenName(data.node?.name ?? '');
       setAgentToken(data.agentToken);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed');
@@ -171,11 +184,12 @@ export default function ContributePage() {
         <div className="space-y-6">
           <GlowCard glow="green">
             <div className="text-center space-y-2 mb-6">
-              <div className="text-ghost-green font-mono text-lg font-bold">Node Registered</div>
-              <p className="text-ghost-muted font-mono text-xs">Your agent token — keep this secret. It identifies your node.</p>
+              <div className="text-ghost-green font-mono text-lg font-bold">{tokenName || 'Computer'} is registered</div>
+              <p className="text-ghost-muted font-mono text-xs">This is the agent token for this computer only. Keep it secret, and don&apos;t use it on another computer.</p>
               <div className="bg-ghost-darker rounded-lg px-4 py-3 font-mono text-xs text-ghost-cyan break-all border border-ghost-cyan/20">
                 {agentToken}
               </div>
+              <Button variant="secondary" onClick={() => { setAgentToken(null); setName(''); }}>Add another computer</Button>
             </div>
 
             <h3 className="text-ghost-green font-mono text-sm tracking-widest uppercase mb-3">Start Contributing</h3>
@@ -286,6 +300,29 @@ python3 ghostboy-agent.py --token ${agentToken} --api ${apiBase()}`}
         </div>
       ) : (
         <form onSubmit={handleSubmit} className="space-y-6">
+          {computers.length > 0 && (
+            <GlowCard glow="green">
+              <h2 className="text-ghost-green font-mono text-xs tracking-widest uppercase mb-3">Your computers</h2>
+              <ul className="divide-y divide-ghost-border">
+                {computers.map(c => (
+                  <li key={c.id} className="flex flex-wrap items-center justify-between gap-3 py-2">
+                    <div className="min-w-0 font-mono">
+                      <div className="text-ghost-text text-sm truncate">{c.name}</div>
+                      <div className="text-ghost-muted text-[11px]">
+                        {seenLately(c) ? 'Online' : c.lastHeartbeat ? 'Offline' : 'Not connected yet'}{c.gpuModel ? ` · ${c.gpuModel}` : ''}
+                      </div>
+                    </div>
+                    <Button type="button" variant="secondary" onClick={() => { setTokenName(c.name); setAgentToken(c.agentToken); }}>
+                      Token and install steps
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+              <p className="text-ghost-muted font-mono text-[11px] mt-3">
+                To add another computer, fill in the form below. Each one gets its own token, and they can all pay the same wallet.
+              </p>
+            </GlowCard>
+          )}
           <AllocationBuilder
             specs={specs} setSpecs={setSpecs}
             allocation={allocation} setAllocation={setAllocation}
@@ -314,7 +351,7 @@ python3 ghostboy-agent.py --token ${agentToken} --api ${apiBase()}`}
           {error && <p className="text-ghost-red font-mono text-xs">{error}</p>}
 
           <Button type="submit" className="w-full justify-center" loading={loading}>
-            Register my hardware
+            {computers.length ? 'Add this computer' : 'Register my hardware'}
           </Button>
         </form>
       )}

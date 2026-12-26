@@ -1,10 +1,14 @@
 import { prisma } from './prisma';
 import { CREDITS_PER_USD, PROVIDER_SHARE } from './billing';
+import { referenceModels, AUDIT_ENFORCE } from './model-audit';
+import { servableModels } from './network-power';
+import { LADDER } from './model-ladder';
 import {
   COMPONENTS,
   EMPTY_ALLOCATION,
   sanitizeAllocation,
   scarcityFor,
+  provenAllocation,
   splitPool,
   vramForModel,
   type Allocation,
@@ -46,7 +50,7 @@ export async function getMarketSnapshot(): Promise<MarketSnapshot> {
   const [nodes, busyJobs, pendingJobs, completedJobs, usage, legacyUsage, earnings] = await Promise.all([
     prisma.node.findMany({
       where: { approved: true },
-      select: { id: true, allocation: true, vramGb: true, ramGb: true, storageGb: true, lastHeartbeat: true },
+      select: { id: true, allocation: true, vramGb: true, ramGb: true, storageGb: true, lastHeartbeat: true, modelsLoaded: true },
     }),
     prisma.inferenceJob.findMany({ where: { status: 'processing', audit: false }, select: { nodeId: true, model: true } }),
     prisma.inferenceJob.findMany({ where: { status: 'pending', audit: false }, select: { model: true } }),
@@ -64,6 +68,7 @@ export async function getMarketSnapshot(): Promise<MarketSnapshot> {
   const total = { ...EMPTY_ALLOCATION };
   const online = { ...EMPTY_ALLOCATION };
   const inUse = { ...EMPTY_ALLOCATION };
+  const earning = { ...EMPTY_ALLOCATION };
   const busyNodeIds = new Set(busyJobs.map(j => j.nodeId).filter(Boolean) as string[]);
   let onlineCount = 0;
 
@@ -71,9 +76,11 @@ export async function getMarketSnapshot(): Promise<MarketSnapshot> {
     const a = nodeAllocation(n);
     const isOnline = !!n.lastHeartbeat && n.lastHeartbeat >= onlineCutoff;
     if (isOnline) onlineCount++;
+    const proven = isOnline ? provenAllocation(a, await servableModels(n)) : EMPTY_ALLOCATION;
     for (const c of COMPONENTS) {
       total[c.id] += a[c.id];
       if (isOnline) online[c.id] += a[c.id];
+      earning[c.id] += proven[c.id];
       if (isOnline && busyNodeIds.has(n.id)) inUse[c.id] += a[c.id];
     }
   }
@@ -112,7 +119,7 @@ export async function getMarketSnapshot(): Promise<MarketSnapshot> {
   const poolUsdPerDay = Math.max(revenueUsd24h * providerShare, earnings._sum.usdValue ?? 0);
 
   const scarcity = Object.fromEntries(
-    COMPONENTS.map(c => [c.id, scarcityFor(needed[c.id], online[c.id])]),
+    COMPONENTS.map(c => [c.id, scarcityFor(needed[c.id], earning[c.id])]),
   ) as Record<ComponentId, number>;
   const pools = splitPool(poolUsdPerDay, scarcity);
 
@@ -120,6 +127,7 @@ export async function getMarketSnapshot(): Promise<MarketSnapshot> {
     id: c.id,
     total: total[c.id],
     online: online[c.id],
+    earning: earning[c.id],
     inUse: inUse[c.id],
     remaining: Math.max(0, online[c.id] - inUse[c.id]),
     needed: Math.round(needed[c.id]),
@@ -128,6 +136,7 @@ export async function getMarketSnapshot(): Promise<MarketSnapshot> {
     poolUsdPerDay: pools[c.id],
   }));
 
+  const references = await referenceModels();
   const data: MarketSnapshot = {
     generatedAt: new Date(now).toISOString(),
     revenueUsd24h,
@@ -143,6 +152,7 @@ export async function getMarketSnapshot(): Promise<MarketSnapshot> {
     },
     nodes: { total: nodes.length, online: onlineCount, busy: busyNodeIds.size },
     components,
+    verifiableModels: AUDIT_ENFORCE ? [...references.keys()] : LADDER.map(m => m.id),
     mostNeeded: [...components].sort((a, b) => a.coverage - b.coverage).map(c => c.id),
   };
 

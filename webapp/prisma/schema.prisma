@@ -119,7 +119,7 @@ model Payment {
 
 model Node {
   id            String    @id @default(cuid())
-  operatorEmail String    @unique
+  operatorEmail String /// one operator can run several computers (lib/operator.ts)
   walletAddress String?
   ollamaUrl     String
   peerUrl       String? // direct inter-node URL (host:port of agent RPC)
@@ -157,6 +157,8 @@ model Node {
 
   earnings    NodeEarning[]
   clusterJobs ComputeClusterNode[]
+
+  @@index([operatorEmail])
 }
 
 model ComputeCluster {

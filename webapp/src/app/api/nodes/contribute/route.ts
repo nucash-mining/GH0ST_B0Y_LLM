@@ -1,7 +1,8 @@
 import { getSession } from '@/lib/session';
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { randomUUID } from 'crypto';
+import { newAgentToken } from '@/lib/node-auth';
+import { MAX_COMPUTERS, computersOf, freeName, operatorOf, withToken } from '@/lib/operator';
 import { sanitizeAllocation } from '@/lib/hardware-pricing';
 
 export async function POST(req: NextRequest) {
@@ -10,15 +11,15 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const operatorEmail = session.user.email
-    ?? (session.user.walletAddress ? `${session.user.walletAddress}@wallet.ghost` : null);
+  const operatorEmail = operatorOf(session.user);
 
   if (!operatorEmail) {
     return Response.json({ error: 'Unauthorized: no email or wallet in session' }, { status: 401 });
   }
 
   const body = await req.json();
-  const { name, walletAddress, gpuModel, cpuModel, vramGb, ramGb, storageGb } = body;
+  const { walletAddress, gpuModel, cpuModel, vramGb, ramGb, storageGb } = body;
+  const name = String(body.name ?? '').trim().slice(0, 60);
   const allocation = sanitizeAllocation(body.allocation);
   const hoursPerDay = Math.min(24, Math.max(1, Math.round(Number(body.hoursPerDay) || 24)));
 
@@ -42,43 +43,43 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: 'name and at least one allocated component are required' }, { status: 400 });
   }
 
-  const agentToken = randomUUID();
+  const specs = { walletAddress, resources, allocation, hoursPerDay, gpuModel, cpuModel, vramGb, ramGb, storageGb };
+  const mine = await computersOf(operatorEmail);
 
-  // PC nodes get auto-approved — they only serve when Ollama is reachable
-  const node = await prisma.node.upsert({
-    where: { operatorEmail },
-    update: {
-      name,
-      walletAddress,
-      resources,
-      allocation,
-      hoursPerDay,
-      gpuModel,
-      cpuModel,
-      vramGb,
-      ramGb,
-      storageGb,
-    },
-    create: {
+  // Change one of your computers.
+  if (body.nodeId) {
+    const own = mine.find(n => n.id === body.nodeId);
+    if (!own) return Response.json({ error: 'That computer is not on this account' }, { status: 404 });
+    const node = await withToken(await prisma.node.update({ where: { id: own.id }, data: { name, ...specs } }));
+    return Response.json({ node, agentToken: node.agentToken });
+  }
+
+  // Sent the form again before the computer ever connected: same computer, same token.
+  const waiting = mine.find(n => n.name === name && !n.lastHeartbeat && n.agentToken);
+  if (waiting) {
+    const node = await prisma.node.update({ where: { id: waiting.id }, data: specs });
+    return Response.json({ node, agentToken: node.agentToken });
+  }
+
+  if (mine.length >= MAX_COMPUTERS) {
+    return Response.json({ error: `An account can have up to ${MAX_COMPUTERS} computers` }, { status: 409 });
+  }
+
+  // Another computer: its own record and token. Auto-approved, since it only gets paid work after
+  // passing the model checks.
+  const node = await prisma.node.create({
+    data: {
       operatorEmail,
       ollamaUrl: '', // filled in by agent on first heartbeat
-      name,
+      name: freeName(name, mine.map(n => n.name)),
       nodeType: 'pc',
       status: 'pending',
-      approved: true, // PC nodes auto-approved; only active when agent is running
-      walletAddress,
-      resources,
-      allocation,
-      hoursPerDay,
-      gpuModel,
-      cpuModel,
-      vramGb,
-      ramGb,
-      storageGb,
+      approved: true,
+      ...specs,
       modelsLoaded: [],
-      agentToken,
+      agentToken: newAgentToken(),
     },
   });
 
-  return Response.json({ node, agentToken: node.agentToken ?? agentToken });
+  return Response.json({ node, agentToken: node.agentToken });
 }

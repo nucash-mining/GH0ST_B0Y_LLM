@@ -13,9 +13,10 @@
  *         shared × how long it was online (measured from real heartbeat gaps).
  *     More hardware online → each unit earns less ("difficulty" rises). More usage → bigger pool.
  *
- * Anti-gaming: allocations are self-reported, so availability pay only counts nodes that
- * served at least one job in the trailing 24h, weighted by their job success rate. A node
- * claiming hardware it can't use gets jobs routed to it, fails them, and earns nothing.
+ * Anti-gaming: allocations are self-reported, so availability pay only counts the part a node
+ * has proven by passing model checks (provenAllocation), and only nodes that served at least
+ * one job in the trailing 24h, weighted by their job success rate. Claiming more hardware
+ * changes nothing.
  * Uptime can't be inflated: each heartbeat credits at most MAX_GAP_S since the previous one.
  *
  * Budget-safe: total node pay never exceeds PROVIDER_SHARE × revenue. Pool money with no
@@ -45,7 +46,7 @@ export function epochOf(t: Date | number): Date {
   return new Date(Math.floor(ms / EPOCH_MS) * EPOCH_MS);
 }
 
-/** Credit the time since the node's previous heartbeat to its current allocation. */
+/** Credit the time since the node's previous heartbeat to the hardware it has proven (`alloc`). */
 export async function recordUptime(nodeId: string, previousHeartbeat: Date | null, now: Date, alloc: Allocation, serving = false) {
   if (!previousHeartbeat) return;
   const dt = Math.min(MAX_GAP_S, (now.getTime() - previousHeartbeat.getTime()) / 1000);

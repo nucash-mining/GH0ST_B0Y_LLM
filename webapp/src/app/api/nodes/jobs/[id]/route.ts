@@ -1,7 +1,7 @@
 import { getAgentNode } from '@/lib/node-auth';
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { estimateTokens } from '@/lib/billing';
+import { billableOutputTokens, estimateTokens } from '@/lib/billing';
 import { chargeUsage } from '@/lib/charge';
 
 // Agent submits completed job result
@@ -26,7 +26,8 @@ export async function POST(
   const { result, failed } = await req.json();
   const messages = Array.isArray(job.messages) ? (job.messages as { content?: string }[]) : [];
   const inputTokens = messages.reduce((a, m) => a + estimateTokens(m?.content ?? ''), 0);
-  const outputTokens = result ? estimateTokens(String(result)) : 0;
+  const outputTokens = result
+    ? billableOutputTokens(String(result), job.claimedAt ? Date.now() - job.claimedAt.getTime() : 0) : 0;
   const tokensUsed = result ? inputTokens + outputTokens : 0;
 
   await prisma.inferenceJob.update({

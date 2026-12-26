@@ -92,7 +92,7 @@ export function AllocationBuilder({
             ))}
           </div>
           <p className="font-mono text-[11px] text-ghost-muted mt-3">
-            The agent reports your real hardware on its first heartbeat; the network never counts more than it detects.
+            The hourly share is paid for hardware your computer proves by passing model checks. Entering bigger numbers here doesn&apos;t raise it.
           </p>
         </div>
 

@@ -140,3 +140,16 @@ export function planCredits(p: Plan): number {
 export function estimateTokens(text: string): number {
   return Math.ceil((text || '').length / 4);
 }
+
+export const MAX_BILLED_OUTPUT_TOKENS = 8192;
+const MAX_TOKENS_PER_SEC = 1000;   // faster than any model here runs on one computer
+
+/**
+ * Tokens of a reply that are charged to the user and paid to the host. A host sends the text, so
+ * without a limit it could pad replies to be paid more: count at most what could have been
+ * generated in the time it took, and never more than MAX_BILLED_OUTPUT_TOKENS.
+ */
+export function billableOutputTokens(text: string, elapsedMs: number): number {
+  const possible = 64 + Math.floor(Math.max(0, elapsedMs) / 1000 * MAX_TOKENS_PER_SEC);
+  return Math.min(estimateTokens(text), MAX_BILLED_OUTPUT_TOKENS, possible);
+}

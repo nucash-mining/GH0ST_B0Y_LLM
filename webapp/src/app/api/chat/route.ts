@@ -7,7 +7,8 @@ import { isDirectlyReachable } from '@/lib/host-reach';
 import { resolveModelName } from '@/lib/model-availability';
 import { allocationCanRun, fitsFor } from '@/lib/model-ladder';
 import { nodeAllocation } from '@/lib/market';
-import { estimateTokens, priceUsage } from '@/lib/billing';
+import { billableOutputTokens, estimateTokens, priceUsage } from '@/lib/billing';
+import { computersOf, operatorOf } from '@/lib/operator';
 import { chargeUsage, spendableCredits } from '@/lib/charge';
 
 export const runtime = 'nodejs';
@@ -76,11 +77,11 @@ export async function POST(req: NextRequest) {
   let nodeId: string | null = null;
 
   if (ownNodeOnly) {
-    const operatorEmail = session.user.email
-      ?? (session.user.walletAddress ? `${session.user.walletAddress}@wallet.ghost` : null);
-    const own = operatorEmail
-      ? await prisma.node.findFirst({ where: { operatorEmail } })
-      : null;
+    // Of your computers, the most recently seen one that has the model you asked for.
+    const operatorEmail = operatorOf(session.user);
+    const mine = operatorEmail ? await computersOf(operatorEmail) : [];
+    const online = mine.filter(n => n.lastHeartbeat && n.lastHeartbeat.getTime() > Date.now() - HEARTBEAT_TIMEOUT_MS);
+    const own = online.find(n => n.modelsLoaded.includes(model)) ?? online[0] ?? mine[0] ?? null;
     if (!own) {
       return Response.json({ error: 'Own-node mode: this account has no registered node' }, { status: 409 });
     }
@@ -133,6 +134,7 @@ export async function POST(req: NextRequest) {
 
   const stream = new ReadableStream({
     async start(controller) {
+      const startedAt = Date.now();
       try {
         for await (const token of streamChat(messages, model, url)) {
           fullResponse += token;
@@ -143,7 +145,7 @@ export async function POST(req: NextRequest) {
           userId,
           model,
           inputTokens,
-          outputTokens: estimateTokens(fullResponse),
+          outputTokens: billableOutputTokens(fullResponse, Date.now() - startedAt),
           nodeId,
           private: isPrivate,
         });

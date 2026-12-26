@@ -4,7 +4,7 @@ import { prisma } from '@/lib/prisma';
 import { listModels } from '@/lib/ollama';
 import { isDirectlyReachable, sanitizeModelList } from '@/lib/host-reach';
 import { nodeAllocation } from '@/lib/market';
-import { sanitizeAllocation } from '@/lib/hardware-pricing';
+import { provenAllocation, sanitizeAllocation } from '@/lib/hardware-pricing';
 import { recordUptime, maybeSettle } from '@/lib/payout';
 import { noteHostContact } from '@/lib/host-online';
 import { servableModels } from '@/lib/network-power';
@@ -84,13 +84,13 @@ export async function POST(req: NextRequest) {
     },
   });
 
-  // Hardware kept online this epoch → availability pay (credited to the allocation in force now).
+  // Hardware kept online this epoch → availability pay, for the part its checked models prove.
   const servable = await servableModels(updated).catch(() => [] as string[]);
   const serving = servable.length > 0;
   // Uptime is measured between heartbeats (uptimeMarkAt). lastHeartbeat can't be used: every job poll
   // (every few seconds) also moves it, which made each heartbeat count only those few seconds.
   const prevMark = node.uptimeMarkAt ?? null;
-  await recordUptime(node.id, prevMark, now, nodeAllocation(updated), serving).catch(err => console.error('[uptime]', err));
+  await recordUptime(node.id, prevMark, now, provenAllocation(nodeAllocation(updated), servable), serving).catch(err => console.error('[uptime]', err));
   // Per-model availability: splits the host share of a subscription whose subscriber used nothing.
   await recordModelUptime(node.id, prevMark, now, servable).catch(err => console.error('[model-uptime]', err));
   maybeAudit();

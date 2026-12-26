@@ -18,7 +18,7 @@
  * JOB_SLOT of hardware (VRAM depends on the model requested).
  */
 
-import { modelVramGb } from './model-ladder';
+import { LADDER_BY_ID, fitOn, modelVramGb, modelsForAllocation } from './model-ladder';
 
 export type ComponentId = 'vram' | 'cpu' | 'ram' | 'storage' | 'bandwidth';
 
@@ -65,12 +65,37 @@ export function sanitizeAllocation(input: unknown): Allocation {
   return out;
 }
 
+/**
+ * The part of an allocation that earns the hourly pool: what the host has PROVEN it has, by passing
+ * the network's checks for `models`. Hosts report their own hardware, so paying for the claim
+ * itself would pay whoever types the biggest number. For its biggest proven model a host is
+ * credited with the memory, threads and disk that model needs, and with one job's worth
+ * (`slot`) of the parts a model check can't measure. Sharing less than that earns less.
+ */
+export function provenAllocation(alloc: Allocation, models: string[]): Allocation {
+  const slot = (id: ComponentId) => COMPONENT_BY_ID[id].slot;
+  const cap: Allocation = { ...EMPTY_ALLOCATION };
+  for (const id of models) {
+    const m = LADDER_BY_ID[id];
+    const fit = m && fitOn(m, { vramGb: alloc.vram, ramGb: alloc.ram, threads: alloc.cpu });
+    const onGpu = fit ? fit.onGpu : alloc.vram >= modelVramGb(id);
+    if (!fit && !onGpu) continue;
+    if (onGpu) cap.vram = Math.max(cap.vram, Math.ceil(modelVramGb(id) / 0.9));
+    cap.cpu = Math.max(cap.cpu, slot('cpu'), onGpu ? 0 : m!.minThreads);
+    cap.ram = Math.max(cap.ram, slot('ram'), onGpu ? 0 : Math.ceil(m!.ramGb * 1.25));
+    cap.storage = Math.max(cap.storage, slot('storage'), Math.ceil(m?.diskGb ?? 0));
+    cap.bandwidth = Math.max(cap.bandwidth, slot('bandwidth'));
+  }
+  return Object.fromEntries(COMPONENTS.map(c => [c.id, Math.min(alloc[c.id], cap[c.id])])) as Allocation;
+}
+
 // ── Market snapshot (what /api/market returns) ──────────────────────────────
 
 export type ComponentMarket = {
   id: ComponentId;
   total: number;      // registered capacity, all approved nodes
   online: number;     // capacity on nodes with a heartbeat in the last 5 min
+  earning?: number;   // the proven part of `online`, which the hourly pool is split by
   inUse: number;      // capacity on nodes running a job right now
   remaining: number;  // online − inUse
   needed: number;     // capacity demand calls for
@@ -89,6 +114,7 @@ export type MarketSnapshot = {
   nodes: { total: number; online: number; busy: number };
   components: ComponentMarket[];
   mostNeeded: ComponentId[];   // lowest coverage first
+  verifiableModels?: string[]; // models the network can check, so hardware running them can earn
 };
 
 export function scarcityFor(needed: number, online: number): number {
@@ -139,12 +165,16 @@ export function estimateEarnings({ allocation, hoursPerDay, market, poolUsdPerDa
   const scarcity = Object.fromEntries(market.components.map(c => [c.id, c.scarcity])) as Record<ComponentId, number>;
   const pools = splitPool(poolUsdPerDay ?? market.poolUsdPerDay, scarcity);
 
+  // Only hardware proven by a checked model earns (provenAllocation).
+  const checked = market.verifiableModels;
+  const earns = provenAllocation(allocation, modelsForAllocation(allocation, m => !checked || checked.includes(m)));
+
   let watts = 0;
   const components = COMPONENTS.map(def => {
     const m = market.components.find(c => c.id === def.id)!;
     const mine = allocation[def.id] ?? 0;
-    const effective = mine * uptime;
-    const share = effective > 0 ? effective / (m.online + effective) : 0;
+    const effective = earns[def.id] * uptime;
+    const share = effective > 0 ? effective / ((m.earning ?? m.online) + effective) : 0;
     const usdPerDay = pools[def.id] * share;
     watts += mine * def.wattsPerUnit;
     return {

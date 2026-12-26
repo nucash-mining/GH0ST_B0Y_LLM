@@ -40,7 +40,9 @@ type RegisterForm = {
 export default function DashboardPage() {
   const { data: session, status } = useSession();
   const router = useRouter();
-  const [node, setNode] = useState<NodeData | null>(null);
+  const [nodes, setNodes] = useState<NodeData[]>([]);
+  const [nodeId, setNodeId] = useState<string | null>(null);
+  const node = nodes.find(n => n.id === nodeId) ?? null;
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState<RegisterForm>({
     name: '', ollamaUrl: '', gpuModel: '', vramGb: '', storageGb: '', walletAddress: '',
@@ -57,22 +59,25 @@ export default function DashboardPage() {
     apiFetch('/api/nodes/my')
       .then(r => r.json())
       .then(d => {
-        const myNode = d.node;
-        if (myNode) {
-          setNode(myNode);
-          setForm({
-            name: myNode.name,
-            ollamaUrl: myNode.ollamaUrl,
-            gpuModel: myNode.gpuModel ?? '',
-            vramGb: myNode.vramGb?.toString() ?? '',
-            storageGb: myNode.storageGb?.toString() ?? '',
-            walletAddress: '',
-          });
-        }
+        setNodes(d.nodes ?? []);
+        if (d.nodes?.[0]) select(d.nodes[0]);
       })
       .catch(() => {})
       .finally(() => setLoading(false));
   }, [status]);
+
+  function select(n: NodeData) {
+    setNodeId(n.id);
+    setError('');
+    setForm({
+      name: n.name,
+      ollamaUrl: n.ollamaUrl,
+      gpuModel: n.gpuModel ?? '',
+      vramGb: n.vramGb?.toString() ?? '',
+      storageGb: n.storageGb?.toString() ?? '',
+      walletAddress: '',
+    });
+  }
 
   async function handleRegister(e: React.FormEvent) {
     e.preventDefault();
@@ -84,13 +89,15 @@ export default function DashboardPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...form,
+          nodeId: nodeId ?? undefined,
           vramGb: form.vramGb ? parseInt(form.vramGb) : undefined,
           storageGb: form.storageGb ? parseInt(form.storageGb) : undefined,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
-      setNode(data.node);
+      setNodes(ns => ns.some(n => n.id === data.node.id) ? ns.map(n => (n.id === data.node.id ? data.node : n)) : [data.node, ...ns]);
+      setNodeId(data.node.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed');
     } finally {
@@ -122,6 +129,19 @@ export default function DashboardPage() {
           </div>
         )}
       </div>
+
+      {node && (
+        <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+          {nodes.map(n => (
+            <button key={n.id} type="button" onClick={() => select(n)} aria-pressed={n.id === nodeId}
+              className={`px-3 py-1.5 rounded-lg border ${n.id === nodeId
+                ? 'border-ghost-cyan bg-ghost-cyan/10 text-ghost-cyan' : 'border-ghost-border text-ghost-muted hover:text-ghost-text'}`}>
+              {n.name}
+            </button>
+          ))}
+          <a href="/contribute" className="px-3 py-1.5 text-ghost-green hover:underline">Add another computer</a>
+        </div>
+      )}
 
       {node && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
