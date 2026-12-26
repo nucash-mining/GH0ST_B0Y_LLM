@@ -5,7 +5,8 @@
  *  - every minute: POST /api/subscriptions/ghost/poll so paid GHOST invoices get their plans.
  *  - every hour:   sample GHOST/USD from Coinpaprika (Qutrade is GHOST's only live market). It reads
  *    the copy wattx-stats keeps on this machine, and only asks Coinpaprika itself if there is none:
- *    the free limit covers the whole machine. A missed sample is tried again every 10 minutes.
+ *    the free limit covers the whole machine. When
+ *    Coinpaprika can't answer, Qutrade itself is asked. A missed sample is retried every 10 minutes.
  *  - every 10 min: once the feed's minInterval has passed, post the median of the last 24h of
  *    samples to the CappedPriceFeed, clamped to its per-post cap. With fewer than 6 samples in
  *    24h it posts nothing, so the feed goes stale after 2 days and GHOST payments pause on their
@@ -26,6 +27,7 @@ const KEY = process.env.GHOST_FEED_REPORTER_KEY || '';
 const RPC = process.env.MODEL_SUBS_RPC || 'https://polygon.drpc.org';
 const SAMPLES = process.env.GHOST_PRICE_SAMPLES || path.join(os.homedir(), '.config/ghostboy-oracle/ghost-price-samples.json');
 const PRICE_URL = 'https://api.coinpaprika.com/v1/tickers/ghost-ghost';
+const QUTRADE_URL = 'https://qutrade.io/api/v2/spot_markets';
 const SHARED = process.env.PAPRIKA_FILE || path.join(os.homedir(), 'wattx-stats/paprika.json');
 const MIN_SAMPLES = 6;
 const DAY = 86_400;
@@ -56,27 +58,56 @@ function sharedPrice() {
   return { price: g.price, updated: g.updated };
 }
 
+/** GHOST from Coinpaprika. Throws when there is no price from the last 2 hours. */
+async function paprikaPrice() {
+  let g = sharedPrice();
+  if (g?.why) throw new Error(g.why);
+  if (!g) {
+    const r = await fetch(PRICE_URL, { signal: AbortSignal.timeout(15_000) });
+    if (!r.ok) throw new Error(`Coinpaprika HTTP ${r.status}`);
+    const d = await r.json();
+    g = { price: d?.quotes?.USD?.price, updated: d?.last_updated };
+  }
+  const price = Number(g.price), at = Date.parse(g.updated) / 1000;
+  if (!(price > 0) || !(Date.now() / 1000 - at < 2 * 3600)) throw new Error(`Coinpaprika price stale or missing (${g.updated})`);
+  return price;
+}
+
+/**
+ * Backup: Qutrade itself, where GHOST trades. Last trade kept inside the current bid and ask. Refused
+ * when nothing traded in 24h, the spread is over 15%, or the USDT and BTC markets differ by over 15%.
+ */
+async function qutradePrice() {
+  const r = await fetch(QUTRADE_URL, { signal: AbortSignal.timeout(15_000) });
+  if (!r.ok) throw new Error(`Qutrade HTTP ${r.status}`);
+  const m = (await r.json())?.payload;
+  const read = pair => {
+    const { last, bid, ask, trades } = m?.[pair] ?? {};
+    const [l, b, a] = [last, bid, ask].map(Number);
+    if (!(l > 0 && b > 0 && a >= b && Number(trades) > 0) || a / b > 1.15) throw new Error(`Qutrade ${pair} market too thin`);
+    return Math.min(Math.max(l, b), a);
+  };
+  const usd = read('GHOST_USDT'), viaBtc = read('GHOST_BTC') * read('BTC_USDT');
+  if (Math.max(usd, viaBtc) / Math.min(usd, viaBtc) > 1.15) throw new Error(`Qutrade markets disagree ($${usd} and $${viaBtc})`);
+  return usd;
+}
+
 async function sample() {
-  try {
-    const last = readSamples().at(-1);
-    if (last && Date.now() / 1000 - last.t < 55 * 60) return;
-    let g = sharedPrice();
-    if (g?.why) return log('price sample skipped:', g.why);
-    if (!g) {
-      const r = await fetch(PRICE_URL, { signal: AbortSignal.timeout(15_000) });
-      const d = await r.json();
-      g = { price: d?.quotes?.USD?.price, updated: d?.last_updated };
-    }
-    const price = Number(g.price);
-    const at = Date.parse(g.updated) / 1000;
-    if (!(price > 0) || !(Date.now() / 1000 - at < 2 * 3600)) return log('price sample skipped: stale or missing', g.updated);
-    const now = Math.floor(Date.now() / 1000);
-    const keep = readSamples().filter(s => now - s.t <= 2 * DAY);
-    keep.push({ t: now, usd: price });
-    fs.mkdirSync(path.dirname(SAMPLES), { recursive: true });
-    fs.writeFileSync(SAMPLES, JSON.stringify(keep));
-    log(`GHOST sample $${price}`);
-  } catch (e) { log('price sample failed:', e.message); }
+  const last = readSamples().at(-1);
+  if (last && Date.now() / 1000 - last.t < 55 * 60) return;
+  const why = [];
+  for (const [name, get] of [['Coinpaprika', paprikaPrice], ['Qutrade', qutradePrice]]) {
+    try {
+      const price = await get();
+      const now = Math.floor(Date.now() / 1000);
+      const keep = readSamples().filter(s => now - s.t <= 2 * DAY);
+      keep.push({ t: now, usd: price });
+      fs.mkdirSync(path.dirname(SAMPLES), { recursive: true });
+      fs.writeFileSync(SAMPLES, JSON.stringify(keep));
+      return log(`GHOST sample $${price} from ${name}${why.length ? ` (${why[0]})` : ''}`);
+    } catch (e) { why.push(e.message); }
+  }
+  log('price sample skipped:', why.join('; '));
 }
 
 async function maybePost() {
