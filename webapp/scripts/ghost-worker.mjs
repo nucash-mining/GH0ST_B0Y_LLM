@@ -3,7 +3,9 @@
  * GHOST worker for the oracle (run from webapp/ with the oracle's env, under pm2).
  *
  *  - every minute: POST /api/subscriptions/ghost/poll so paid GHOST invoices get their plans.
- *  - every hour:   sample GHOST/USD from Coinpaprika (Qutrade is GHOST's only live market).
+ *  - every hour:   sample GHOST/USD from Coinpaprika (Qutrade is GHOST's only live market). It reads
+ *    the copy wattx-stats keeps on this machine, and only asks Coinpaprika itself if there is none:
+ *    the free limit covers the whole machine. A missed sample is tried again every 10 minutes.
  *  - every 10 min: once the feed's minInterval has passed, post the median of the last 24h of
  *    samples to the CappedPriceFeed, clamped to its per-post cap. With fewer than 6 samples in
  *    24h it posts nothing, so the feed goes stale after 2 days and GHOST payments pause on their
@@ -24,6 +26,7 @@ const KEY = process.env.GHOST_FEED_REPORTER_KEY || '';
 const RPC = process.env.MODEL_SUBS_RPC || 'https://polygon.drpc.org';
 const SAMPLES = process.env.GHOST_PRICE_SAMPLES || path.join(os.homedir(), '.config/ghostboy-oracle/ghost-price-samples.json');
 const PRICE_URL = 'https://api.coinpaprika.com/v1/tickers/ghost-ghost';
+const SHARED = process.env.PAPRIKA_FILE || path.join(os.homedir(), 'wattx-stats/paprika.json');
 const MIN_SAMPLES = 6;
 const DAY = 86_400;
 
@@ -43,13 +46,30 @@ function readSamples() {
   try { return JSON.parse(fs.readFileSync(SAMPLES, 'utf8')); } catch { return []; }
 }
 
+/** GHOST from the shared copy; undefined when this machine doesn't keep one. */
+function sharedPrice() {
+  let d;
+  try { d = JSON.parse(fs.readFileSync(SHARED, 'utf8')); } catch { return undefined; }
+  if (Date.now() - d.triedAt > 2 * 3600_000 && Date.now() > d.blockedUntil) return undefined;   // nobody is keeping it
+  const g = d.usd?.['ghost-ghost'];
+  if (!g || Date.now() - d.at > 20 * 60_000) return { why: Date.now() < d.blockedUntil ? 'Coinpaprika limit reached' : 'no fresh copy yet' };
+  return { price: g.price, updated: g.updated };
+}
+
 async function sample() {
   try {
-    const r = await fetch(PRICE_URL, { signal: AbortSignal.timeout(15_000) });
-    const d = await r.json();
-    const price = Number(d?.quotes?.USD?.price);
-    const at = Date.parse(d?.last_updated) / 1000;
-    if (!(price > 0) || !(Date.now() / 1000 - at < 2 * 3600)) return log('price sample skipped: stale or missing', d?.last_updated);
+    const last = readSamples().at(-1);
+    if (last && Date.now() / 1000 - last.t < 55 * 60) return;
+    let g = sharedPrice();
+    if (g?.why) return log('price sample skipped:', g.why);
+    if (!g) {
+      const r = await fetch(PRICE_URL, { signal: AbortSignal.timeout(15_000) });
+      const d = await r.json();
+      g = { price: d?.quotes?.USD?.price, updated: d?.last_updated };
+    }
+    const price = Number(g.price);
+    const at = Date.parse(g.updated) / 1000;
+    if (!(price > 0) || !(Date.now() / 1000 - at < 2 * 3600)) return log('price sample skipped: stale or missing', g.updated);
     const now = Math.floor(Date.now() / 1000);
     const keep = readSamples().filter(s => now - s.t <= 2 * DAY);
     keep.push({ t: now, usd: price });
@@ -134,6 +154,6 @@ await sample();
 await maybePost();
 await maybeApplyWGhost();
 setInterval(poll, 60_000);
-setInterval(sample, 3600_000);
+setInterval(sample, 600_000);
 setInterval(maybePost, 600_000);
 setInterval(maybeApplyWGhost, 600_000);
