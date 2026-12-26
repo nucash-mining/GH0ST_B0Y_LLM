@@ -36,7 +36,7 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import { merkle } from './watt-subscriptions';
 import { MODEL_SUBS_ADDRESS, MODEL_SUBS_ABI, modelSubsEnabled, polygonClient, modelLeafFor } from './model-subscriptions';
-import { planModels } from './plan-models';
+import { planModelName } from './plan-models';
 
 const MAX_GAP_S = 150;
 const HOUR_MS = 3600_000;
@@ -161,7 +161,7 @@ async function ownerOf(p: { txHash: string; user: string; modelId: number; paidA
   const inv = await prisma.ghostInvoice.findFirst({ where: { payInTx: p.txHash }, select: { userId: true, model: true, paidAt: true } });
   if (inv) return { userId: inv.userId, model: inv.model, paidAt: inv.paidAt ?? p.paidAt };
   const u = await prisma.user.findFirst({ where: { walletAddress: { equals: p.user, mode: 'insensitive' } }, select: { id: true } });
-  return { userId: u?.id ?? null, model: (await planModels()).byId[p.modelId] ?? null, paidAt: p.paidAt };
+  return { userId: u?.id ?? null, model: await planModelName(p.modelId), paidAt: p.paidAt };
 }
 
 /**
