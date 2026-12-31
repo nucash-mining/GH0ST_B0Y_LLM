@@ -78,7 +78,7 @@ export default function LandingPage() {
           <div className="grid md:grid-cols-3 gap-5">
             {[
               { step: '01', title: 'Connect', color: 'text-ghost-cyan', border: 'border-ghost-cyan/20',
-                desc: 'Pick a chain and connect your wallet. New accounts receive 10,000 free tokens.' },
+                desc: 'Pick a chain and connect your wallet. New accounts start with 1,000 free credits.' },
               { step: '02', title: 'Top Up', color: 'text-ghost-purple', border: 'border-ghost-purple/20',
                 desc: 'Buy token credits with card or ETH. One-time packs never expire. Monthly subscriptions for heavy use.' },
               { step: '03', title: 'Query', color: 'text-ghost-green', border: 'border-ghost-green/20',

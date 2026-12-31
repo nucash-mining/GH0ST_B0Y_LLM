@@ -25,6 +25,7 @@ FRONTEND_URL=http://127.0.0.1:3391
 CORS_ORIGINS=http://127.0.0.1:3391
 GENESIS_API_URL=http://127.0.0.1:8391
 OLLAMA_DEFAULT_MODEL=llama3.2:3b
+SIGNUPS_PER_ADDRESS=100
 ORACLE_SECRET=${r(16)}
 GENESIS_ORACLE_SIGNING_KEY=${k.privateKey.export({format:"der",type:"pkcs8"}).toString("base64")}
 `);

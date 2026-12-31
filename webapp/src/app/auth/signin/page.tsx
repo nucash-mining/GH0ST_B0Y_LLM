@@ -123,7 +123,7 @@ function SignInContent() {
         </>)}
 
         <p className="text-center text-ghost-muted text-xs font-mono">
-          New accounts receive 10,000 free tokens
+          New accounts start with 1,000 free credits
         </p>
       </div>
     </div>

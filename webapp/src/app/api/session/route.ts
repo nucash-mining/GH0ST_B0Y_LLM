@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { authorizeEmail, authorizeWallet } from '@/lib/auth';
 import { allow, clientIp, readJson, tooMany } from '@/lib/guard';
+import { SignupLimit } from '@/lib/signup';
 import { getSession, issueToken } from '@/lib/session';
 
 export const runtime = 'nodejs';
@@ -25,12 +26,14 @@ export async function POST(req: NextRequest) {
   if (Object.values(read.body).some(v => typeof v !== 'string')) return Response.json({ error: 'Invalid request' }, { status: 400 });
   const body = read.body as Record<string, string>;
 
-  const user =
-    body.provider === 'wallet'
-      ? await authorizeWallet(body)
-      : body.provider === 'email'
-        ? await authorizeEmail(body)
-        : null;
+  const ip = clientIp(req);
+  let user;
+  try {
+    user = body.provider === 'wallet' ? await authorizeWallet(body, ip) : body.provider === 'email' ? await authorizeEmail(body, ip) : null;
+  } catch (e) {
+    if (!(e instanceof SignupLimit)) throw e;
+    return Response.json({ error: e.message }, { status: 429, headers: { 'Retry-After': String(Math.max(60, Math.ceil((e.retryAt - Date.now()) / 1000))) } });
+  }
 
   if (!user) return Response.json({ error: 'Sign-in failed' }, { status: 401 });
 

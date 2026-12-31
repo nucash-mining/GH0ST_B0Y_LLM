@@ -3,6 +3,7 @@ import { PrismaAdapter } from '@auth/prisma-adapter';
 import CredentialsProvider from 'next-auth/providers/credentials';
 import { prisma } from './prisma';
 import { shared } from './guard';
+import { openAccount } from './signup';
 
 export type AuthUser = { id: string; name: string | null; email: string | null; walletAddress?: string };
 
@@ -13,7 +14,7 @@ const allowedSites = () => [process.env.NEXTAUTH_URL, process.env.FRONTEND_URL, 
   .map(o => o?.trim().replace(/\/$/, '')).filter(Boolean) as string[];
 
 export async function authorizeWallet(
-  credentials?: { walletAddress?: string; signature?: string; message?: string },
+  credentials: { walletAddress?: string; signature?: string; message?: string } | undefined, ip: string,
 ): Promise<AuthUser | null> {
   if (!credentials?.walletAddress || !credentials.signature || !credentials.message) return null;
 
@@ -48,16 +49,7 @@ export async function authorizeWallet(
   }
 
   const addr = credentials.walletAddress.toLowerCase();
-  let user = await prisma.user.findFirst({ where: { walletAddress: addr } });
-  if (!user) {
-    user = await prisma.user.create({
-      data: {
-        walletAddress: addr,
-        name: `${addr.slice(0, 6)}...${addr.slice(-4)}`,
-        tokenBalance: { create: { balance: 10_000 } },
-      },
-    });
-  }
+  const user = await openAccount({ walletAddress: addr, name: `${addr.slice(0, 6)}...${addr.slice(-4)}` }, ip);
   return { id: user.id, name: user.name, email: user.email, walletAddress: addr };
 }
 
@@ -65,22 +57,15 @@ export async function authorizeWallet(
  * Email sign-in has NO password or email verification: anyone who types an
  * address gets that account. Disabled unless ALLOW_EMAIL_LOGIN=true.
  */
-export async function authorizeEmail(credentials?: { email?: string }): Promise<AuthUser | null> {
+export async function authorizeEmail(credentials: { email?: string } | undefined, ip: string): Promise<AuthUser | null> {
   if (process.env.ALLOW_EMAIL_LOGIN !== 'true') return null;
   if (!credentials?.email) return null;
 
-  let user = await prisma.user.findUnique({ where: { email: credentials.email } });
-  if (!user) {
-    user = await prisma.user.create({
-      data: {
-        email: credentials.email,
-        name: credentials.email.split('@')[0],
-        tokenBalance: { create: { balance: 10_000 } },
-      },
-    });
-  }
+  const user = await openAccount({ email: credentials.email, name: credentials.email.split('@')[0] }, ip);
   return { id: user.id, name: user.name, email: user.email };
 }
+
+const ipOf = (req: { headers?: Record<string, unknown> }) => String(req.headers?.['cf-connecting-ip'] ?? 'local').slice(0, 64);
 
 export const authOptions: NextAuthOptions = {
   adapter: PrismaAdapter(prisma) as NextAuthOptions['adapter'],
@@ -95,7 +80,7 @@ export const authOptions: NextAuthOptions = {
         signature: { label: 'Signature', type: 'text' },
         message: { label: 'Message', type: 'text' },
       },
-      authorize: (credentials) => authorizeWallet(credentials),
+      authorize: (credentials, req) => authorizeWallet(credentials, ipOf(req)),
     }),
     CredentialsProvider({
       id: 'email',
@@ -104,7 +89,7 @@ export const authOptions: NextAuthOptions = {
         email: { label: 'Email', type: 'email' },
         password: { label: 'Password', type: 'password' },
       },
-      authorize: (credentials) => authorizeEmail(credentials),
+      authorize: (credentials, req) => authorizeEmail(credentials, ipOf(req)),
     }),
   ],
   callbacks: {
