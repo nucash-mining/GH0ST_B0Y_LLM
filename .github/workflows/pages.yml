@@ -67,7 +67,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p out/downloads
-          gh release download host-v2.0.0 -R "$GITHUB_REPOSITORY" -D out/downloads
+          gh release download host-v2.1.0 -R "$GITHUB_REPOSITORY" -D out/downloads
           cd out/downloads && sha256sum -c SHA256SUMS.txt
 
       - uses: actions/upload-pages-artifact@v3
