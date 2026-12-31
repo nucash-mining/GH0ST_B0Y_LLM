@@ -34,11 +34,14 @@ ok('a host address from outside is ignored', bad.s === 200 && !JSON.stringify(ba
 const c = await call('/api/nodes/contribute', { t: T, b: { name: '<img src=x onerror=1>Test PC', resources: ['gpu'], allocation: { vram: 4, cpu: 4, ram: 8, storage: 20, bandwidth: 10 }, hoursPerDay: 24 } });
 ok('a computer joins, its name cleaned', c.s === 200 && c.d.agentToken && !/[<>]/.test(c.d.node.name), c.d?.node?.name ?? c.d);
 const log = openSync('../agent.log', 'w');
-const agent = spawn('python3', ['-u', 'public/ghostboy-agent.py', '--headless', '--no-install', '--no-pull', '--api', API, '--ollama-url', 'http://127.0.0.1:11391'],
+const app = process.env.HOST_APP;   // folder of the packaged host app, with HOST_APP_HOME prepared by e2e.sh
+const agent = app ? spawn(`${app}/gh0st-host`, ['--headless', '--api', API, '--token', c.d.agentToken],
+  { env: { ...process.env, XDG_CONFIG_HOME: `${process.env.HOST_APP_HOME}/config`, GH0ST_HOST_DATA: `${process.env.HOST_APP_HOME}/data` }, stdio: ['ignore', log, log] })
+  : spawn('python3', ['-u', 'public/ghostboy-agent.py', '--headless', '--no-install', '--no-pull', '--api', API, '--ollama-url', 'http://127.0.0.1:11391'],
   { env: { ...process.env, GHOSTBOY_TOKEN: c.d.agentToken }, stdio: ['ignore', log, log] });
 try {
   let hw; const me = () => hw?.hosts?.find(h => h.name.includes('Test PC'));
-  for (let i = 0; i < 70 && !(me()?.models.length && me()?.live?.cpuPct != null); i++) { await sleep(3000); hw = (await call('/api/hardware')).d; }
+  for (let i = 0; i < (app ? 130 : 70) && !(me()?.models.length && me()?.live?.cpuPct != null); i++) { await sleep(3000); hw = (await call('/api/hardware')).d; }
   ok('the host passes its model check', me()?.models.includes('llama3.2:3b') && me().models.length === 1, me());
   ok('live GPU, CPU and memory readings arrive', me()?.live?.gpuUtil != null && me()?.live?.cpuPct != null, me()?.live);
   ok('totals', hw.totals.ready === 1 && hw.totals.free.vram <= hw.totals.shared.vram, hw.totals);

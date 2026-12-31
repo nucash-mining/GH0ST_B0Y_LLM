@@ -19,6 +19,7 @@ const sandboxVar, sandboxReadVar = "GH0ST_WRITE", "GH0ST_READ"
 
 const (
 	llExecute  = 1 << 0
+	llWrite    = 1 << 1
 	llReadFile = 1 << 2
 	llReadDir  = 1 << 3
 	llAllV1    = 1<<13 - 1
@@ -48,7 +49,7 @@ func sandboxThread(write, read []string) error {
 		defer syscall.Close(p)
 		var st syscall.Stat_t
 		if syscall.Fstat(p, &st) == nil && st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
-			rights &= llExecute | 1<<1 | llReadFile | llTruncate // what applies to a single file
+			rights &= llExecute | llWrite | llReadFile | llTruncate // what applies to a single file
 		}
 		rule := struct {
 			rights uint64
@@ -64,12 +65,17 @@ func sandboxThread(write, read []string) error {
 			return err
 		}
 	}
-	system := []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt", "/nix", "/snap", "/proc", "/sys",
+	system := []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt", "/nix", "/snap", "/sys",
 		"/run/opengl-driver", "/run/opengl-driver-32", "/run/current-system", "/run/nvidia-persistenced", "/run/systemd/resolve"}
 	for _, p := range append(system, read...) {
 		if err := add(p, llExecute|llReadFile|llReadDir); err != nil {
 			return err
 		}
+	}
+	// NVIDIA's driver names its threads in /proc and finds no GPU if it can't. Other programs' memory and
+	// environment stay closed: the kernel lets a sandboxed program look only into programs of its own sandbox.
+	if err := add("/proc", llWrite|llReadFile|llReadDir); err != nil {
+		return err
 	}
 	if _, _, e := syscall.RawSyscall6(syscall.SYS_PRCTL, 38, 1, 0, 0, 0, 0); e != 0 { // no new privileges
 		return e

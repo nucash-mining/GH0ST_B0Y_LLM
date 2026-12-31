@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Full run on throwaway parts: Postgres in Docker, a fresh set of the 7 chains, the built site, the Python
 # agent and this computer's Ollama (needs llama3.2:3b). Usage: tests/e2e.sh WORK_DIR   (KEEP=1 leaves it running,
-# TEST=routing runs simulated hosts instead of the real agent)
+# TEST=routing runs simulated hosts instead of the real agent, HOST_APP=FOLDER the packaged Linux host app;
+# HOST_APP_HOME then holds config/gh0st-host/config.json with a port and a modelsDir that has llama3.2:3b)
 set -euo pipefail
 W=$(realpath -m "${1:?work folder}"); HERE=$(cd "$(dirname "$0")/.." && pwd); GEN=$(realpath "$HERE/../..")
 mkdir -p "$W"; cd "$W"

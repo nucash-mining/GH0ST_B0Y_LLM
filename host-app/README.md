@@ -76,6 +76,7 @@ programs and web pages can't control it.
 ```sh
 ./fetch-node-deps.sh /tmp/deps          # Python runtime and libraries of the chain node, checked by checksum
 NODE_DEPS=/tmp/deps ./build.sh          # → dist/: Windows .zip, Linux amd64 and arm64 .tar.gz, SHA256SUMS.txt
+NODE_FROM=EARLIER_RELEASE ./build.sh OUT # the same, with the node of an earlier release if the chain code is unchanged
 go test ./...                           # limits, crash cleanup, science giving way
 python3 e2e_test.py APP_FOLDER CHAINS_COPY WORK_DIR   # the whole app on Linux
 ```
