@@ -9,6 +9,7 @@ import { planModels, planModelName } from '@/lib/plan-models';
 import { MODEL_SUBS_CHAIN_ID, MODEL_SUBS_COINS } from '@/lib/model-subs-config';
 import { planPlaces, userLimit } from '@/lib/network-limits';
 import { operatorOf } from '@/lib/operator';
+import { modelGb } from '@/lib/energy-pricing';
 import { ghostPayEnabled, ghostPrice, GHOST_MIN_CONF } from '@/lib/ghost-pay';
 
 export const runtime = 'nodejs';
@@ -46,7 +47,8 @@ export async function GET(req: NextRequest) {
   const places = await planPlaces(pm.active.map(id => pm.byId[id]));
   const config = {
     live: modelSubsEnabled(), address: MODEL_SUBS_ADDRESS || null, chainId: MODEL_SUBS_CHAIN_ID,
-    coins, ghost, models: pm.active.map(id => ({ id, name: pm.byId[id], open: places.open[pm.byId[id]] })),
+    coins, ghost, models: pm.active.map(id => ({ id, name: pm.byId[id], open: places.open[pm.byId[id]] }))
+      .sort((a, b) => modelGb(a.name) - modelGb(b.name)),   // smallest model first
     places: { total: places.total, left: places.left }, card: false,
     usdPerMonth: 5, creditsPerMonth: MODEL_PLAN_CREDITS,
   };

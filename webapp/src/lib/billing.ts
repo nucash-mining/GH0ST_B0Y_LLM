@@ -16,7 +16,7 @@
  * so subscriptions can never leave hosts unpaid.
  */
 
-import { LADDER_BY_ID } from './model-ladder';
+import { LADDER, LADDER_BY_ID, type LadderModel } from './model-ladder';
 import { modelEnergy } from './energy-pricing';
 
 export const CREDITS_PER_USD = Number(process.env.NEXT_PUBLIC_CREDITS_PER_USD ?? process.env.TOKENS_PER_USD ?? 100_000);
@@ -96,6 +96,7 @@ export function priceUsage(model: string, inputTokens: number, outputTokens: num
 export type Plan = {
   id: 'wraith' | 'phantom' | 'specter';
   name: string;
+  upTo: ModelTier['id'];     // biggest model tier its credits pay for; every smaller tier is included
   priceUsd: number;          // per month
   includedUsd: number;       // list-price usage included per month
   features: string[];
@@ -110,28 +111,35 @@ export function planIsHostSafe(p: Pick<Plan, 'priceUsd' | 'includedUsd'>): boole
   return p.includedUsd * PROVIDER_SHARE <= p.priceUsd + 1e-9;
 }
 
-function plan(id: Plan['id'], name: string, priceUsd: number, bonus: number, features: string[]): Plan {
+function plan(id: Plan['id'], name: string, upTo: Plan['upTo'], priceUsd: number, bonus: number, features: string[]): Plan {
   // Bonus usage, capped so the plan stays host-safe.
   const includedUsd = Math.min(priceUsd * (1 + bonus), maxIncludedUsd(priceUsd));
-  return { id, name, priceUsd, includedUsd: Math.floor(includedUsd * 100) / 100, features };
+  return { id, name, upTo, priceUsd, includedUsd: Math.floor(includedUsd * 100) / 100, features };
 }
 
+/** Smallest models to biggest. Only list what the network really does. */
 export const PLANS: Plan[] = [
-  plan('wraith', 'Wraith', 9, 0.15, [
+  plan('wraith', 'Wraith', 'small', 9, 0.15, [
+    'More answering time than free accounts when the network is busy',
     'Private vault (wallet-encrypted chats, GH0ST.MD, spine)',
-    'All model tiers',
   ]),
-  plan('phantom', 'Phantom', 29, 0.2, [
-    'Everything in Wraith',
-    'Priority routing to the fastest nodes',
-    'Own-node-only private mode',
-  ]),
-  plan('specter', 'Specter', 99, 0.25, [
-    'Everything in Phantom',
-    'Large & XL models prioritised',
-    'Pin a preferred host node',
-  ]),
+  plan('phantom', 'Phantom', 'medium', 29, 0.2, ['Everything in Wraith']),
+  plan('specter', 'Specter', 'xl', 99, 0.25, ['Everything in Phantom']),
 ];
+
+const tierRank = (id: ModelTier['id']) => MODEL_TIERS.findIndex(t => t.id === id);
+
+/** Do this plan's credits pay for this model? Other models are paid from the credit balance. */
+export function planCovers(planId: string, model: string): boolean {
+  const p = PLANS.find(x => x.id === planId);
+  return !!p && tierRank(tierForModel(model).id) <= tierRank(p.upTo);
+}
+
+/** The models a plan adds to the plan below it, smallest first. */
+export function planAdds(p: Plan): LadderModel[] {
+  const below = PLANS[PLANS.indexOf(p) - 1];
+  return LADDER.filter(m => planCovers(p.id, m.id) && !(below && planCovers(below.id, m.id)));
+}
 
 export const PLAN_BY_ID = Object.fromEntries(PLANS.map(p => [p.id, p])) as Record<Plan['id'], Plan>;
 

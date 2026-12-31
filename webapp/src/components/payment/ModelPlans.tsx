@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useAccount, usePublicClient, useSwitchChain, useWriteContract } from 'wagmi';
 import { formatUnits, parseAbi } from 'viem';
 import { apiFetch } from '@/lib/api';
+import { tierForModel } from '@/lib/billing';
 import { useSession } from '@/lib/client-session';
 import { GlowCard } from '@/components/ui/GlowCard';
 import { Button } from '@/components/ui/Button';
@@ -54,7 +55,7 @@ export function ModelPlans() {
   const { switchChainAsync } = useSwitchChain();
   const { writeContractAsync } = useWriteContract();
   const [cfg, setCfg] = useState<Config | null>(null);
-  const [modelId, setModelId] = useState(1);
+  const [picked, setModelId] = useState<number | null>(null);
   const [coinIdx, setCoinIdx] = useState(0);
   const [months, setMonths] = useState(1);
   const [quote, setQuote] = useState<bigint | null>(null);
@@ -62,6 +63,8 @@ export function ModelPlans() {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [invoice, setInvoice] = useState<Invoice | null>(null);
   const client = usePublicClient({ chainId: cfg?.chainId ?? 137 });
+
+  const modelId = picked ?? cfg?.models[0]?.id ?? 1;   // the smallest model until one is picked
 
   const load = useCallback(() => {
     apiFetch('/api/subscriptions/model').then(r => r.json()).then(setCfg).catch(() => setCfg(null));
@@ -216,7 +219,7 @@ export function ModelPlans() {
                 <span className="text-ghost-muted">Model</span>
                 <select value={modelId} onChange={e => setModelId(Number(e.target.value))}
                   className="w-full bg-ghost-darker border border-ghost-border rounded-lg px-3 py-2 text-ghost-text">
-                  {cfg.models.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+                  {cfg.models.map(m => <option key={m.id} value={m.id}>{m.name} · {tierForModel(m.name).label}</option>)}
                 </select>
               </label>
               <label className="space-y-1">

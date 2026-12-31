@@ -1,7 +1,9 @@
 import { getSession } from '@/lib/session';
 import { NextRequest } from 'next/server';
 import { stripe, PLANS, type PlanKey } from '@/lib/stripe';
-import { PLAN_BY_ID, planCredits, type Plan } from '@/lib/billing';
+import { PLAN_BY_ID, MODEL_TIERS, planCredits, type Plan } from '@/lib/billing';
+
+const tierName = (p: Plan) => MODEL_TIERS.find(t => t.id === p.upTo)!.label;
 
 export async function POST(req: NextRequest) {
   const session = await getSession(req);
@@ -32,7 +34,7 @@ export async function POST(req: NextRequest) {
           recurring: { interval: 'month' },
           product_data: {
             name: `GH0ST_B0Y ${sub.name}`,
-            description: `$${sub.includedUsd.toFixed(2)} of usage (${planCredits(sub).toLocaleString()} credits) per month`,
+            description: `$${sub.includedUsd.toFixed(2)} of usage (${planCredits(sub).toLocaleString()} credits) per month, models up to ${tierName(sub)}`,
           },
         },
         quantity: 1,

@@ -166,7 +166,8 @@ export function sweepJobs(): void {
   const failed = { ...WIPED, status: 'failed', completedAt: new Date(now) };
   void Promise.all([
     prisma.inferenceJob.updateMany({ where: { audit: false, status: 'pending', createdAt: { lt: ago(PENDING_MS) } }, data: failed }),
-    prisma.inferenceJob.updateMany({ where: { audit: false, status: { in: ['processing', 'finishing'] }, claimedAt: { lt: ago(RUNNING_MS) } }, data: failed }),
+    // Model checks too: one left running would mark its host busy for good.
+    prisma.inferenceJob.updateMany({ where: { status: { in: ['processing', 'finishing'] }, claimedAt: { lt: ago(RUNNING_MS) } }, data: failed }),
     prisma.$executeRaw`UPDATE "InferenceJob" SET "messages" = '[]'::jsonb, "sealed" = NULL, "sealedResult" = NULL, "result" = NULL, "clientPub" = NULL
       WHERE "audit" = false AND "status" IN ('completed', 'failed') AND ("completedAt" IS NULL OR "completedAt" < ${ago(KEEP_RESULT_MS)})
         AND ("sealedResult" IS NOT NULL OR "sealed" IS NOT NULL OR "result" IS NOT NULL OR "messages" <> '[]'::jsonb)`,

@@ -11,7 +11,7 @@ export async function GET() {
     chainId: WATT_SUBS_CHAIN_ID,
     plans: Object.entries(PLAN_ID_BY_CHAIN).map(([chainId, id]) => {
       const p = PLANS.find(x => x.id === id)!;
-      return { chainPlanId: Number(chainId), id, name: p.name, priceUsd: p.priceUsd, includedUsd: p.includedUsd, features: p.features };
+      return { chainPlanId: Number(chainId), id, name: p.name, upTo: p.upTo, priceUsd: p.priceUsd, includedUsd: p.includedUsd, features: p.features };
     }),
   });
 }

@@ -8,7 +8,7 @@ import { useVault } from '@/lib/vault-context';
 import { Send, Square, Plus, Lock, Unlock, Brain, Server, ShieldCheck, PanelLeft } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { formatTokens } from '@/lib/utils';
-import { modelPrice, CREDITS_PER_USD, PLANS } from '@/lib/billing';
+import { modelPrice, planCovers, CREDITS_PER_USD, PLANS } from '@/lib/billing';
 import { ConnectButton } from '@rainbow-me/rainbowkit';
 import { useWalletLock } from '@/components/auth/WalletSessionGuard';
 import type { NetworkModels } from '@/lib/model-availability';
@@ -356,6 +356,7 @@ export function ChatInterface() {
             {sub && (
               <span className="text-ghost-purple" title={`${formatTokens(sub.creditsRemaining)} of ${formatTokens(sub.creditsPerMonth)} plan credits left${sub.periodEnd ? `, renews ${new Date(sub.periodEnd).toLocaleDateString()}` : ''}`}>
                 {PLANS.find(p => p.id === sub.plan)?.name ?? sub.plan} · {formatTokens(sub.creditsRemaining)} left
+                {!isLocal && !planCovers(sub.plan, effectiveModel) && ' (this model uses your credits)'}
                 {sub.periodEnd && <span className="hidden md:inline"> · renews {new Date(sub.periodEnd).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span>}
                 {' · '}
               </span>

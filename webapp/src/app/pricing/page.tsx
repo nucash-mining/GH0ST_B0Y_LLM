@@ -1,20 +1,28 @@
 'use client';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Check, Server, ShieldCheck } from 'lucide-react';
 import { GlowCard } from '@/components/ui/GlowCard';
 import { Button } from '@/components/ui/Button';
 import { ModelPlans } from '@/components/payment/ModelPlans';
 import {
-  CREDITS_PER_USD, PLANS, PROVIDER_SHARE, maxIncludedUsd, planCredits,
+  CREDITS_PER_USD, PLANS, PROVIDER_SHARE, maxIncludedUsd, planAdds, planCredits,
 } from '@/lib/billing';
 import { LADDER } from '@/lib/model-ladder';
 import { ELECTRICITY_USD_PER_KWH, HOST_MARGIN, REFERENCE, modelEnergy, tokensPerUsd } from '@/lib/energy-pricing';
+import { apiFetch } from '@/lib/api';
 import { formatTokens } from '@/lib/utils';
 
 const usd = (x: number) => `$${x < 0.01 ? x.toFixed(4) : x < 1 ? x.toFixed(3) : x.toFixed(2)}`;
 
 export default function PricingPage() {
   const glows: ('cyan' | 'purple' | 'green')[] = ['cyan', 'purple', 'green'];
+  const [ready, setReady] = useState<Set<string> | null>(null);   // models a computer online can answer with
+  useEffect(() => {
+    apiFetch('/api/models').then(r => r.ok ? r.json() : null)
+      .then((d: { models: { id: string; status: string }[] } | null) => d && setReady(new Set(d.models.filter(m => m.status === 'ready').map(m => m.id))))
+      .catch(() => {});
+  }, []);
 
   return (
     <div className="max-w-6xl mx-auto px-4 py-16 space-y-14">
@@ -75,9 +83,11 @@ export default function PricingPage() {
       {/* Plans */}
       <section>
         <h2 className="font-mono text-sm tracking-widest uppercase text-ghost-text mb-1">Monthly plans</h2>
-        <p className="font-mono text-[11px] text-ghost-muted mb-4">These open when card payments do. The $5 model plans above can be paid for now.</p>
+        <p className="font-mono text-[11px] text-ghost-muted mb-4">From the smallest models to the biggest: each plan includes every model of the plan before it. Models a plan doesn&apos;t
+          cover are paid from your credits. These open when card payments do. The $5 model plans above can be paid for now.</p>
         <div className="grid md:grid-cols-3 gap-5">
           {PLANS.map((p, i) => {
+            const adds = planAdds(p), top = adds[adds.length - 1];
             const bonus = Math.round((p.includedUsd / p.priceUsd - 1) * 100);
             return (
               <GlowCard key={p.id} glow={glows[i]} className={`flex flex-col relative ${i === 1 ? 'ring-1 ring-ghost-purple/40' : ''}`}>
@@ -90,6 +100,16 @@ export default function PricingPage() {
                   ${p.includedUsd.toFixed(2)} of usage <span className="text-ghost-muted">(+{bonus}%)</span>
                 </div>
                 <div className="font-mono text-[11px] text-ghost-muted">{formatTokens(planCredits(p))} credits per month</div>
+                <div className="font-mono text-[11px] text-ghost-muted">about {formatTokens(Math.floor(tokensPerUsd(top.id) * p.includedUsd))} tokens with {top.id}, its biggest model</div>
+                <div className="font-mono text-xs text-ghost-text mt-4 mb-1">{i === 0 ? 'Models' : `${PLANS[i - 1].name} models, plus`}</div>
+                <ul className="space-y-1 font-mono text-xs">
+                  {adds.map(m => (
+                    <li key={m.id} className="flex justify-between gap-3">
+                      <span className="text-ghost-cyan">{m.label}</span>
+                      {ready && <span className={ready.has(m.id) ? 'text-ghost-green' : 'text-ghost-muted'}>{ready.has(m.id) ? 'online' : 'no host yet'}</span>}
+                    </li>
+                  ))}
+                </ul>
                 <ul className="space-y-2 my-5 flex-1">
                   {p.features.map(f => (
                     <li key={f} className="flex gap-2 text-xs font-mono text-ghost-text">
