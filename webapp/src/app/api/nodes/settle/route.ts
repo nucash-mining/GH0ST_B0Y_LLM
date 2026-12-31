@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { createPublicClient, createWalletClient, http, parseAbi, keccak256, toHex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { secretEquals } from '@/lib/guard';
 import { REGISTRY_ADDRESS as DEFAULT_REGISTRY, REGISTRY_CHAIN, REGISTRY_RPC_URL } from '@/lib/registry';
 
 /**
@@ -29,7 +30,7 @@ export async function POST(req: NextRequest) {
   // This endpoint is for internal server-side calls only.
   // Gate it behind the oracle secret so it can't be called from outside.
   const secret = req.headers.get('x-oracle-secret');
-  if (secret !== process.env.ORACLE_SECRET) {
+  if (!secretEquals(secret, process.env.ORACLE_SECRET)) {
     return Response.json({ error: 'Forbidden' }, { status: 403 });
   }
 

@@ -1,6 +1,6 @@
 'use client';
 import { apiFetch } from '@/lib/api';
-import { explorerAddress, explorerTx } from '@/lib/registry';
+import { MIN_STAKE, REGISTRY_CHAIN, STAKE_SYMBOL, explorerAddress, explorerTx } from '@/lib/registry';
 import { useEffect, useState } from 'react';
 import { useSession } from '@/lib/client-session';
 import { useRouter } from 'next/navigation';
@@ -12,7 +12,6 @@ type NodeData = {
   name: string;
   status: string;
   approved: boolean;
-  ollamaUrl: string;
   gpuModel: string | null;
   vramGb: number | null;
   storageGb: number | null;
@@ -30,7 +29,6 @@ type NodeData = {
 
 type RegisterForm = {
   name: string;
-  ollamaUrl: string;
   gpuModel: string;
   vramGb: string;
   storageGb: string;
@@ -45,7 +43,7 @@ export default function DashboardPage() {
   const node = nodes.find(n => n.id === nodeId) ?? null;
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState<RegisterForm>({
-    name: '', ollamaUrl: '', gpuModel: '', vramGb: '', storageGb: '', walletAddress: '',
+    name: '', gpuModel: '', vramGb: '', storageGb: '', walletAddress: '',
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -71,7 +69,6 @@ export default function DashboardPage() {
     setError('');
     setForm({
       name: n.name,
-      ollamaUrl: n.ollamaUrl,
       gpuModel: n.gpuModel ?? '',
       vramGb: n.vramGb?.toString() ?? '',
       storageGb: n.storageGb?.toString() ?? '',
@@ -166,7 +163,7 @@ export default function DashboardPage() {
             <h2 className="text-ghost-purple font-mono text-sm tracking-widest uppercase">Blockchain Status</h2>
             {node.chainRegistered ? (
               <span className="px-2 py-0.5 rounded font-mono text-xs border border-ghost-purple/40 bg-ghost-purple/10 text-ghost-purple">
-                ✓ ON-CHAIN · SEPOLIA
+                ✓ ON-CHAIN · {REGISTRY_CHAIN.name.toUpperCase()}
               </span>
             ) : (
               <a href="/contribute" className="text-ghost-muted font-mono text-xs hover:text-ghost-cyan">
@@ -207,8 +204,8 @@ export default function DashboardPage() {
             </div>
           ) : (
             <p className="text-ghost-muted font-mono text-xs leading-relaxed">
-              Your node is registered off-chain. Stake 0.01 ETH on Sepolia to join the on-chain registry —
-              on-chain nodes earn ETH directly from job settlements and are prioritised for routing.
+              Your node is registered off-chain. Stake {MIN_STAKE} {STAKE_SYMBOL} on {REGISTRY_CHAIN.name} to join the on-chain registry —
+              on-chain nodes earn {STAKE_SYMBOL} directly from job settlements and are prioritised for routing.
             </p>
           )}
         </GlowCard>
@@ -250,11 +247,6 @@ export default function DashboardPage() {
             <div>
               <label className="text-ghost-muted font-mono text-xs mb-1 block">Node Name *</label>
               <input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="My DGX Air Node" required
-                className="w-full bg-ghost-darker border border-ghost-border rounded-lg px-3 py-2 text-sm font-mono text-ghost-text placeholder:text-ghost-muted focus:border-ghost-cyan outline-none" />
-            </div>
-            <div>
-              <label className="text-ghost-muted font-mono text-xs mb-1 block">Ollama URL *</label>
-              <input value={form.ollamaUrl} onChange={e => setForm(f => ({ ...f, ollamaUrl: e.target.value }))} placeholder="https://your-node.example.com" required
                 className="w-full bg-ghost-darker border border-ghost-border rounded-lg px-3 py-2 text-sm font-mono text-ghost-text placeholder:text-ghost-muted focus:border-ghost-cyan outline-none" />
             </div>
             <div>

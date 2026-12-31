@@ -102,3 +102,44 @@ func ollamaCandidates() []string {
 	home, _ := os.UserHomeDir()
 	return []string{"/usr/local/bin/ollama", "/usr/bin/ollama", filepath.Join(home, ".local/bin/ollama"), "/opt/ollama/bin/ollama"}
 }
+
+// cpuTimes returns busy and total CPU time of the whole computer since it started.
+func cpuTimes() (busy, total uint64, ok bool) {
+	b, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return
+	}
+	line, _, _ := strings.Cut(string(b), "\n")
+	f := strings.Fields(line)
+	if len(f) < 6 || f[0] != "cpu" {
+		return
+	}
+	for i, x := range f[1:min(len(f), 9)] { // the rest is guest time, already counted in user
+		v, _ := strconv.ParseUint(x, 10, 64)
+		total += v
+		if i != 3 && i != 4 { // idle, iowait
+			busy += v
+		}
+	}
+	return busy, total, true
+}
+
+func memoryMB() (used, total float64, ok bool) {
+	b, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return
+	}
+	var free float64
+	for _, line := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(line); len(f) >= 2 {
+			kb, _ := strconv.ParseFloat(f[1], 64)
+			switch f[0] {
+			case "MemTotal:":
+				total = kb / 1024
+			case "MemAvailable:":
+				free = kb / 1024
+			}
+		}
+	}
+	return total - free, total, total > 0
+}

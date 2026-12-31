@@ -1,177 +1,76 @@
-import { getSession } from '@/lib/session';
+import { randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
-import { streamChat } from '@/lib/ollama';
 import { prisma } from '@/lib/prisma';
-import { resolveOllamaUrl } from '@/lib/node-router';
-import { isDirectlyReachable } from '@/lib/host-reach';
+import { activePlanModels, chatAccount } from '@/lib/chat-account';
 import { resolveModelName } from '@/lib/model-availability';
-import { allocationCanRun, fitsFor } from '@/lib/model-ladder';
-import { nodeAllocation } from '@/lib/market';
-import { billableOutputTokens, estimateTokens, priceUsage } from '@/lib/billing';
-import { computersOf, operatorOf } from '@/lib/operator';
-import { chargeUsage, spendableCredits } from '@/lib/charge';
+import { priceUsage } from '@/lib/billing';
+import { spendableCredits } from '@/lib/charge';
+import { readJson } from '@/lib/guard';
+import { hostKey, inputTokensOf, MAX_SEALED_B64, ORACLE_HOST, pickHost, runOnOracle, sealFor, sweepJobs } from '@/lib/sealed-jobs';
+import { cleanTurns, isPubKey, MAX_MEMORY_CHARS } from '@/lib/wattx-seal';
 
 export const runtime = 'nodejs';
 
-type Msg = { role: 'system' | 'user' | 'assistant'; content: string };
-
-const MAX_MEMORY_CHARS = 32_000;      // GH0ST.MD cap (~8k tokens)
-const RESERVED_OUTPUT_TOKENS = 512;   // affordability check before streaming
-const HEARTBEAT_TIMEOUT_MS = 5 * 60 * 1000;
+const RESERVED_OUTPUT_TOKENS = 512;   // affordability check before the job is queued
+const MAX_OPEN_JOBS = 2;              // per user
+const MODEL = /^[\w.:\/-]{1,80}$/;
 
 /**
- * POST /api/chat
- * {
- *   messages: Msg[], model?: string,
- *   memory?: string,        // GH0ST.MD from the user's vault — sent as context, billed as input, never stored
- *   private?: boolean,      // keep no content on the oracle (queued jobs are wiped once delivered)
- *   ownNodeOnly?: boolean,  // only run on a node this account operates
- * }
+ * POST /api/chat — text only, no files.
+ *
+ * { sealed, clientPub, hostId, hostPub, model, private? }
+ *     The browser asked /api/chat/host who will run this message and encrypted it to that host.
+ *
+ * { messages, model?, memory?, private?, ownNodeOnly? }
+ *     Older clients that can't encrypt. The oracle encrypts for them at once and stores no plaintext.
+ *
+ * Answers { queued: true, jobId }. The reply is collected from /api/chat/poll.
  */
 export async function POST(req: NextRequest) {
-  const session = await getSession(req);
-  if (!session?.user?.id) {
-    return Response.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-  // Chat spends a subscription that belongs to a wallet: wallet-less sessions can't chat.
-  if (!session.user.walletAddress) {
-    return Response.json({ error: 'Chat is tied to your wallet: sign in with your wallet to use your plan' }, { status: 403 });
-  }
-  const userId = session.user.id;
+  const who = await chatAccount(req, 'chat', 20);
+  if (who.error) return who.error;
+  const { userId } = who;
+  const read = await readJson(req, MAX_SEALED_B64 + 2_000);
+  if ('error' in read) return read.error;
+  const { body } = read;
+  sweepJobs();
 
-  const body = await req.json().catch(() => null);
-  const rawMessages: Msg[] = Array.isArray(body?.messages) ? body.messages : [];
-  if (!rawMessages.length) return Response.json({ error: 'No messages provided' }, { status: 400 });
-
-  // "auto" (or nothing) = the best model the online hardware can run smoothly right now
-  // Plan subscribers on "auto" stay on a model their plan covers.
-  const now = new Date();
-  const plans = await prisma.modelPlan.findMany({
-    where: { userId, activeUntil: { gt: now }, periodEnd: { gt: now }, creditsRemaining: { gt: 0 } },
-    select: { model: true },
-  }).catch(() => [] as { model: string }[]);
-  let model: string = await resolveModelName(body.model, plans.map(p => p.model));
-  // Account-level private mode overrides the per-request flag.
-  const account = await prisma.user.findUnique({ where: { id: userId }, select: { privateMode: true } });
-  const isPrivate = !!body.private || !!account?.privateMode;
-  const ownNodeOnly = !!body.ownNodeOnly;
-
-  const messages: Msg[] = rawMessages
-    .filter(m => m && typeof m.content === 'string' && ['system', 'user', 'assistant'].includes(m.role))
-    .map(m => ({ role: m.role, content: m.content }));
-
-  // GH0ST.MD works like CLAUDE.md: persistent instructions prepended to every request.
-  const memory = typeof body.memory === 'string' ? body.memory.slice(0, MAX_MEMORY_CHARS).trim() : '';
-  if (memory) {
-    messages.unshift({ role: 'system', content: `GH0ST.MD — the user's persistent instructions and memory:\n\n${memory}` });
+  if (await prisma.inferenceJob.count({ where: { userId, audit: false, status: { in: ['pending', 'processing'] } } }) >= MAX_OPEN_JOBS) {
+    return Response.json({ error: 'Wait for your last message to finish' }, { status: 429 });
   }
 
-  const inputTokens = messages.reduce((a, m) => a + estimateTokens(m.content), 0);
-  const needed = priceUsage(model, inputTokens, RESERVED_OUTPUT_TOKENS).credits;
-  if ((await spendableCredits(userId, model)) < needed) {
-    return Response.json({ error: 'Insufficient credits', needed }, { status: 402 });
-  }
+  const id = randomUUID();
+  let job: { model: string; hostId: string; hostPub: string; sealed: string; clientPub: string };
 
-  // ── routing ──────────────────────────────────────────────────────────────
-  let ollamaUrl: string | null = null;
-  let nodeId: string | null = null;
-
-  if (ownNodeOnly) {
-    // Of your computers, the most recently seen one that has the model you asked for.
-    const operatorEmail = operatorOf(session.user);
-    const mine = operatorEmail ? await computersOf(operatorEmail) : [];
-    const online = mine.filter(n => n.lastHeartbeat && n.lastHeartbeat.getTime() > Date.now() - HEARTBEAT_TIMEOUT_MS);
-    const own = online.find(n => n.modelsLoaded.includes(model)) ?? online[0] ?? mine[0] ?? null;
-    if (!own) {
-      return Response.json({ error: 'Own-node mode: this account has no registered node' }, { status: 409 });
+  if (typeof body.sealed === 'string') {
+    const { sealed, clientPub, hostId, hostPub, model } = body;
+    if (sealed.length > MAX_SEALED_B64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(sealed) || !isPubKey(clientPub) || !isPubKey(hostPub)
+      || typeof hostId !== 'string' || typeof model !== 'string' || !MODEL.test(model)) {
+      return Response.json({ error: 'Invalid encrypted message' }, { status: 400 });
     }
-    const live = own.lastHeartbeat && own.lastHeartbeat.getTime() > Date.now() - HEARTBEAT_TIMEOUT_MS;
-    // auto on your own node = the best model it has loaded that fits what it shares
-    if (!body.model || body.model === 'auto') {
-      const alloc = nodeAllocation(own);
-      const loaded = fitsFor({ vramGb: alloc.vram, ramGb: alloc.ram, threads: alloc.cpu })
-        .map(f => f.model.id).find(id => own.modelsLoaded.some(m => m === id || m.startsWith(`${id}-`)));
-      if (loaded) model = loaded;
-      else if (own.modelsLoaded[0] && allocationCanRun(alloc, own.modelsLoaded[0])) model = own.modelsLoaded[0];
-    }
-    if (live && isDirectlyReachable(own.ollamaUrl)) {
-      ollamaUrl = own.ollamaUrl;
-      nodeId = own.id;
-    } else {
-      // Queue it for the user's own agent only.
-      const job = await prisma.inferenceJob.create({
-        data: { userId, messages, model, private: isPrivate, targetNodeId: own.id },
-      });
-      return Response.json({ queued: true, jobId: job.id, ownNode: true });
-    }
+    if (await hostKey(hostId) !== hostPub) return Response.json({ error: 'That host changed. Send the message again.', retry: true }, { status: 409 });
+    job = { model, hostId, hostPub, sealed, clientPub };
   } else {
-    const r = await resolveOllamaUrl(model);
-    if (r.pull && r.nodeId) {
-      // Host behind NAT / loopback-only: hand the job to that host's agent to pull.
-      const job = await prisma.inferenceJob.create({
-        data: { userId, messages, model: r.model, private: isPrivate, targetNodeId: r.nodeId },
-      });
-      return Response.json({ queued: true, jobId: job.id, node: true });
-    }
-    nodeId = r.nodeId;
-    if (nodeId !== null || process.env.OLLAMA_URL) {
-      ollamaUrl = r.url;
-      model = r.model; // may be a smaller fallback; that's what runs and what's billed
-    }
+    // Older clients may send 'system' turns. Those are dropped.
+    const messages = cleanTurns(Array.isArray(body.messages) ? body.messages.filter(m => (m as { role?: string } | null)?.role !== 'system') : null);
+    if (!messages) return Response.json({ error: 'Send text messages only' }, { status: 400 });
+    const model = await resolveModelName(typeof body.model === 'string' ? body.model.slice(0, 80) : 'auto', await activePlanModels(userId));
+    const host = await pickHost(model, body.ownNodeOnly ? who.operator : null);
+    if ('error' in host) return Response.json({ error: host.error }, { status: host.status });
+    const memory = typeof body.memory === 'string' ? body.memory.slice(0, MAX_MEMORY_CHARS) : undefined;
+    job = { model: host.model, hostId: host.id, hostPub: host.pubKey, ...await sealFor(id, host.pubKey, { model: host.model, messages, memory }) };
   }
 
-  if (!ollamaUrl) {
-    const job = await prisma.inferenceJob.create({
-      data: { userId, messages, model, private: isPrivate },
-    });
-    return Response.json({ queued: true, jobId: job.id });
-  }
+  const needed = priceUsage(job.model, inputTokensOf(job.sealed), RESERVED_OUTPUT_TOKENS).credits;
+  if ((await spendableCredits(userId, job.model)) < needed) return Response.json({ error: 'Insufficient credits', needed }, { status: 402 });
 
-  // ── stream ───────────────────────────────────────────────────────────────
-  const encoder = new TextEncoder();
-  let fullResponse = '';
-  const url = ollamaUrl;
-
-  const stream = new ReadableStream({
-    async start(controller) {
-      const startedAt = Date.now();
-      try {
-        for await (const token of streamChat(messages, model, url)) {
-          fullResponse += token;
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ token })}\n\n`));
-        }
-
-        const charge = await chargeUsage({
-          userId,
-          model,
-          inputTokens,
-          outputTokens: billableOutputTokens(fullResponse, Date.now() - startedAt),
-          nodeId,
-          private: isPrivate,
-        });
-
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify({
-          done: true,
-          model,
-          tokensUsed: charge.inputTokens + charge.outputTokens,
-          usage: {
-            inputTokens: charge.inputTokens,
-            outputTokens: charge.outputTokens,
-            credits: charge.credits,
-            costUsd: charge.costUsd,
-            paidBy: charge.paidBy,
-          },
-        })}\n\n`));
-        controller.close();
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Stream error';
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: msg })}\n\n`));
-        controller.close();
-      }
+  const account = await prisma.user.findUnique({ where: { id: userId }, select: { privateMode: true } });
+  await prisma.inferenceJob.create({
+    data: {
+      id, userId, model: job.model, messages: [], sealed: job.sealed, clientPub: job.clientPub, hostPub: job.hostPub,
+      targetNodeId: job.hostId, private: !!body.private || !!account?.privateMode,
     },
   });
-
-  return new Response(stream, {
-    headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' },
-  });
+  if (job.hostId === ORACLE_HOST) runOnOracle(id);
+  return Response.json({ queued: true, jobId: id, node: true, model: job.model });
 }

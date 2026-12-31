@@ -1,49 +1,25 @@
-const DEFAULT_OLLAMA_URL = process.env.OLLAMA_URL || 'http://localhost:11434';
+/** The oracle's own Ollama. Only ever the loopback address: nothing a user or host sends can change it. */
+import { LOCAL_OLLAMA } from './guard';
+import { withIdentity } from './identity';
+import type { ChatTurn, JobOptions } from './wattx-seal';
 
-export interface OllamaMessage {
-  role: 'user' | 'assistant' | 'system';
-  content: string;
-}
+export type ChatRun = { content: string; promptTokens: number; outputTokens: number };
 
-export async function* streamChat(
-  messages: OllamaMessage[],
-  model: string = process.env.OLLAMA_DEFAULT_MODEL || 'qwen2.5:7b',
-  baseUrl: string = DEFAULT_OLLAMA_URL
-): AsyncGenerator<string> {
-  const res = await fetch(`${baseUrl}/api/chat`, {
+export async function runLocalChat(model: string, messages: (ChatTurn | { role: 'system'; content: string })[], options: JobOptions): Promise<ChatRun> {
+  const res = await fetch(`${LOCAL_OLLAMA}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, messages, stream: true }),
+    body: JSON.stringify({ model, messages: withIdentity(model, messages), stream: false, options }),
+    signal: AbortSignal.timeout(5 * 60_000),
   });
-
-  if (!res.ok) throw new Error(`Ollama error: ${res.status} ${res.statusText}`);
-  if (!res.body) throw new Error('No response body');
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buf = '';
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-
-    buf += decoder.decode(value, { stream: true });
-    const lines = buf.split('\n');
-    buf = lines.pop() ?? '';
-
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      try {
-        const data = JSON.parse(line);
-        if (data.message?.content) yield data.message.content;
-      } catch { /* skip malformed lines */ }
-    }
-  }
+  if (!res.ok) throw new Error(`Ollama error ${res.status}`);
+  const d = await res.json() as { message?: { content?: string }; prompt_eval_count?: number; eval_count?: number };
+  return { content: d.message?.content ?? '', promptTokens: d.prompt_eval_count ?? 0, outputTokens: d.eval_count ?? 0 };
 }
 
-export async function listModels(baseUrl: string = DEFAULT_OLLAMA_URL): Promise<string[]> {
+export async function listModels(): Promise<string[]> {
   try {
-    const res = await fetch(`${baseUrl}/api/tags`);
+    const res = await fetch(`${LOCAL_OLLAMA}/api/tags`, { signal: AbortSignal.timeout(3000) });
     if (!res.ok) return [];
     const data = await res.json();
     return (data.models ?? []).map((m: { name: string }) => m.name);
@@ -52,15 +28,11 @@ export async function listModels(baseUrl: string = DEFAULT_OLLAMA_URL): Promise<
   }
 }
 
-export async function isOllamaRunning(baseUrl: string = DEFAULT_OLLAMA_URL): Promise<boolean> {
+export async function isOllamaRunning(): Promise<boolean> {
   try {
-    const res = await fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(3000) });
+    const res = await fetch(`${LOCAL_OLLAMA}/api/tags`, { signal: AbortSignal.timeout(3000) });
     return res.ok;
   } catch {
     return false;
   }
-}
-
-export function estimateTokens(text: string): number {
-  return Math.ceil(text.length / 4);
 }

@@ -41,6 +41,7 @@
  *   AUDIT_MIN_AGENT         oldest agent that can be audited (default 1.2)
  */
 import { prisma } from './prisma';
+import { withIdentity } from './identity';
 import { nodeAllocation } from './market';
 import { allocationCanRun } from './model-ladder';
 import { modelGb } from './energy-pricing';
@@ -98,7 +99,7 @@ async function refChat(ref: string, model: string, messages: Msg[], options: Rec
   const res = await fetch(`${ref}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, messages, stream: false, options }),
+    body: JSON.stringify({ model, messages: withIdentity(model, messages), stream: false, options }),
     signal: AbortSignal.timeout(180_000),
   });
   if (!res.ok) throw new Error(`reference ${res.status}`);

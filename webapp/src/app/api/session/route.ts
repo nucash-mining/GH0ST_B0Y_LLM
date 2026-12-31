@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { authorizeEmail, authorizeWallet } from '@/lib/auth';
+import { allow, clientIp, readJson, tooMany } from '@/lib/guard';
 import { getSession, issueToken } from '@/lib/session';
 
 export const runtime = 'nodejs';
@@ -18,12 +19,11 @@ export async function GET(req: NextRequest) {
  *    or { provider: 'email', email }   (only if ALLOW_EMAIL_LOGIN=true)
  */
 export async function POST(req: NextRequest) {
-  let body: Record<string, string>;
-  try {
-    body = await req.json();
-  } catch {
-    return Response.json({ error: 'Invalid JSON' }, { status: 400 });
-  }
+  if (!allow(`signin:${clientIp(req)}`, 15)) return tooMany();
+  const read = await readJson(req, 8_000);
+  if ('error' in read) return read.error;
+  if (Object.values(read.body).some(v => typeof v !== 'string')) return Response.json({ error: 'Invalid request' }, { status: 400 });
+  const body = read.body as Record<string, string>;
 
   const user =
     body.provider === 'wallet'

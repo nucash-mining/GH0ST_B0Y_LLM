@@ -49,6 +49,13 @@ export async function deriveVaultKey(signature: string): Promise<CryptoKey> {
   );
 }
 
+/** Root secret for chat history on the 7 chains (lib/chain-archive.ts). Independent of the vault key. */
+export async function deriveArchiveRoot(signature: string): Promise<Uint8Array> {
+  const enc = new TextEncoder();
+  const base = await crypto.subtle.importKey('raw', enc.encode(signature.toLowerCase()), 'HKDF', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: enc.encode('gh0st-archive'), info: enc.encode('ev-llm-chains-v1') }, base, 256));
+}
+
 async function seal(key: CryptoKey, plaintext: string): Promise<string> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(plaintext));
@@ -273,13 +280,13 @@ you chose to keep your vault.
 `;
 
 export class Vault {
-  constructor(readonly address: string, readonly store: VaultStore, private key: CryptoKey) {}
+  constructor(readonly address: string, readonly store: VaultStore, private key: CryptoKey, readonly archiveRoot: Uint8Array) {}
 
   /** Unlock with a wallet signature; creates the vault on first use. */
   static async unlock(address: string, store: VaultStore, signMessage: (m: string) => Promise<string>): Promise<Vault> {
     const sig = await signMessage(KEY_MESSAGE(address));
     const key = await deriveVaultKey(sig);
-    const vault = new Vault(address, store, key);
+    const vault = new Vault(address, store, key, await deriveArchiveRoot(sig));
 
     const check = await store.read(CHECK_FILE);
     if (check) {

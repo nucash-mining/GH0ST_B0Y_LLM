@@ -8,11 +8,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
 
-const appVersion = "2.0.0"
+const appVersion = "2.1.0"
 
 // Cloudflare in front of the oracle rejects default library user agents.
 var userAgent = "GH0ST_B0Y-host-app/" + appVersion + " (+https://llm.wattxchange.app/docs/hosting)"
@@ -81,6 +82,7 @@ func (o *Oracle) do(method, path string, body any, out any) error {
 type Beat struct {
 	OllamaURL    string      `json:"ollamaUrl"`
 	Models       []string    `json:"models"`
+	MsgPubKey    string      `json:"msgPubKey"` // chats are encrypted to this key
 	AgentVersion string      `json:"agentVersion"`
 	GPUModel     string      `json:"gpuModel,omitempty"`
 	CPUModel     string      `json:"cpuModel,omitempty"`
@@ -89,6 +91,7 @@ type Beat struct {
 	StorageGB    int         `json:"storageGb,omitempty"`
 	Allocation   *Allocation `json:"allocation,omitempty"`
 	HoursPerDay  int         `json:"hoursPerDay,omitempty"`
+	Chats        int         `json:"chats"` // how many chats this computer answers at once
 }
 
 type BeatResp struct {
@@ -108,29 +111,45 @@ func (o *Oracle) Heartbeat(b Beat) (BeatResp, error) {
 }
 
 type Job struct {
-	ID       string          `json:"id"`
-	Model    string          `json:"model"`
+	ID    string `json:"id"`
+	Model string `json:"model"`
+	// A chat: encrypted to this app by ClientPub.
+	Sealed    string `json:"sealed"`
+	ClientPub string `json:"clientPub"`
+	// Only the network's own model checks may come unencrypted.
 	Messages json.RawMessage `json:"messages"`
 	Options  map[string]any  `json:"options"`
 }
 
-func (o *Oracle) NextJob() (*Job, error) {
+// NextJob asks for work. While jobs run it names their model: the network then sends no other one.
+func (o *Oracle) NextJob(running string) (*Job, error) {
 	var r struct {
 		Job *Job `json:"job"`
 	}
-	if err := o.do("GET", "/api/nodes/jobs", nil, &r); err != nil {
+	path := "/api/nodes/jobs"
+	if running != "" {
+		path += "?running=" + url.QueryEscape(running)
+	}
+	if err := o.do("GET", path, nil, &r); err != nil {
 		return nil, err
 	}
 	return r.Job, nil
 }
 
-func (o *Oracle) Submit(id, result string, failed bool) error {
-	body := map[string]any{"result": result}
-	if failed {
-		body = map[string]any{"failed": true}
+// Submit hands in an answer. sealed tells whether text is encrypted for the person who asked.
+func (o *Oracle) Submit(id, text string, sealed bool, u JobUsage) error {
+	field := "result"
+	if sealed {
+		field = "sealedResult"
 	}
-	return o.do("POST", "/api/nodes/jobs/"+id, body, nil)
+	return o.do("POST", "/api/nodes/jobs/"+url.PathEscape(id), map[string]any{field: text, "usage": u}, nil)
 }
+
+func (o *Oracle) Fail(id string) error {
+	return o.do("POST", "/api/nodes/jobs/"+url.PathEscape(id), map[string]any{"failed": true}, nil)
+}
+
+func (o *Oracle) Live(s Sample) error { return o.do("POST", "/api/nodes/live", s, nil) }
 
 // Me is the node's own summary: settings, served work, plan payouts, prices (GET /api/nodes/me).
 func (o *Oracle) Me() (json.RawMessage, error) {

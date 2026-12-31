@@ -90,6 +90,7 @@ func keepMain(cpus string, argv []string) int {
 		fmt.Fprintln(os.Stderr, "CPU limit:", err)
 		return 1
 	}
+	sandboxFromEnv()       // this thread only, which also starts the program
 	r, w, err := os.Pipe() // stays open as long as the keeper lives
 	if err != nil {
 		return 1

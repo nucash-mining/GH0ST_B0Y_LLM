@@ -12,7 +12,9 @@ import { GlowCard } from '@/components/ui/GlowCard';
 function SignInContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const callbackUrl = searchParams.get('callbackUrl') || '/chat';
+  // Only paths on this site: '//evil.com' and full addresses fall back to the chat.
+  const asked = searchParams.get('callbackUrl') ?? '';
+  const callbackUrl = /^\/(?![\/\\])/.test(asked) ? asked : '/chat';
   const { address, isConnected } = useAccount();
   const { signMessageAsync } = useSignMessage();
   const [email, setEmail] = useState('');
@@ -25,7 +27,7 @@ function SignInContent() {
     setLoadingWallet(true);
     setError('');
     try {
-      const message = `Sign in to GH0ST_B0Y Oracle\nAddress: ${address}\nTimestamp: ${Date.now()}`;
+      const message = `Sign in to GH0ST_B0Y Oracle\nSite: ${window.location.origin}\nAddress: ${address}\nTimestamp: ${Date.now()}`;
       const signature = await signMessageAsync({ message });
       const result = await signIn('wallet', {
         walletAddress: address,

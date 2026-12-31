@@ -130,7 +130,7 @@
     const s = S, me = s.me || null, hw = s.hardware;
     $('ver').textContent = `v${s.version}`;
     const pill = $('pill');
-    const label = { sharing: s.currentJob ? 'Serving a job' : 'Sharing', starting: 'Starting', error: 'Problem', stopped: 'Stopped' }[s.status] || s.status;
+    const label = { sharing: s.chats ? `Answering ${s.chats} of ${s.slots} chats` : 'Sharing', starting: 'Starting', error: 'Problem', stopped: 'Stopped' }[s.status] || s.status;
     pill.textContent = label; pill.className = `pill ${s.status}`;
     $('toggle').textContent = s.sharing ? 'Stop sharing' : 'Start sharing';
     $('toggle').className = s.sharing ? '' : 'primary';

@@ -1,16 +1,15 @@
 import Link from 'next/link';
 import { ChainDashboard } from '@/components/chains/ChainDashboard';
 import { Button } from '@/components/ui/Button';
+import { ChainAccount } from '@/components/account/ChainAccount';
+import { CollectiveHardware } from '@/components/network/CollectiveHardware';
 import { Server, Cpu, Zap, Globe } from 'lucide-react';
 
 export default function LandingPage() {
   return (
     <>
-      {/* ── FULL-SCREEN FIRST VIEW ─────────────────────────────────── */}
-      <div
-        className="relative flex flex-col"
-        style={{ height: 'calc(100vh - 4rem)' }}
-      >
+      {/* ── FIRST VIEW ─────────────────────────────────────────────── */}
+      <div className="relative flex flex-col">
         {/* Background grid + radial */}
         <div
           className="fixed inset-0 bg-grid-pattern pointer-events-none"
@@ -42,28 +41,11 @@ export default function LandingPage() {
             >
               EV-LLM Oracle
             </div>
-            <p className="text-ghost-muted font-mono text-xs mt-1 italic">
-              In memory of GHOST — April 7, 2025 🐕
-            </p>
           </div>
 
-          {/* Stats + CTAs */}
-          <div className="flex flex-col items-end gap-3">
-            <div className="flex gap-4">
-              {[
-                { label: '7', sub: 'Chains' },
-                { label: 'PoW/PoC', sub: 'Consensus' },
-                { label: '96GB', sub: 'VRAM nodes' },
-                { label: 'Sepolia', sub: 'On-chain' },
-              ].map(s => (
-                <div key={s.sub} className="text-center">
-                  <div className="font-mono font-bold text-ghost-cyan" style={{ fontSize: 'clamp(1rem,2vw,1.5rem)' }}>
-                    {s.label}
-                  </div>
-                  <div className="text-ghost-muted text-xs font-mono">{s.sub}</div>
-                </div>
-              ))}
-            </div>
+          {/* Account + CTAs */}
+          <div className="flex flex-col items-stretch md:items-end gap-3 w-full md:w-auto">
+            <ChainAccount />
             <div className="flex gap-3 flex-wrap justify-end">
               <Link href="/chat"><Button size="sm">Launch Chat</Button></Link>
               <Link href="/network"><Button variant="secondary" size="sm">Live Network</Button></Link>
@@ -76,8 +58,10 @@ export default function LandingPage() {
           </div>
         </div>
 
-        {/* ── CHAIN DASHBOARD (fills remaining space) ── */}
-        <div className="relative flex-1 px-4 md:px-8 pb-4 min-h-0">
+        <div className="relative px-4 md:px-8 pb-6"><CollectiveHardware /></div>
+
+        {/* ── CHAIN DASHBOARD ── */}
+        <div className="relative px-4 md:px-8 pb-4 h-[26rem]">
           <ChainDashboard />
         </div>
       </div>
@@ -94,11 +78,11 @@ export default function LandingPage() {
           <div className="grid md:grid-cols-3 gap-5">
             {[
               { step: '01', title: 'Connect', color: 'text-ghost-cyan', border: 'border-ghost-cyan/20',
-                desc: 'Connect your wallet or sign in with email. New accounts receive 10,000 free tokens.' },
+                desc: 'Pick a chain and connect your wallet. New accounts receive 10,000 free tokens.' },
               { step: '02', title: 'Top Up', color: 'text-ghost-purple', border: 'border-ghost-purple/20',
                 desc: 'Buy token credits with card or ETH. One-time packs never expire. Monthly subscriptions for heavy use.' },
               { step: '03', title: 'Query', color: 'text-ghost-green', border: 'border-ghost-green/20',
-                desc: 'Chat with the Oracle. Prompts route through the 7-chain consensus network, backed by local Ollama inference.' },
+                desc: 'Each message is encrypted to the computer that answers it. The model runs only on that computer, and your history is stored encrypted on the 7 chains.' },
             ].map(item => (
               <div key={item.step} className={`bg-ghost-card border ${item.border} rounded-xl p-6`}>
                 <div className={`text-4xl font-mono font-bold mb-3 ${item.color} opacity-30`}>{item.step}</div>

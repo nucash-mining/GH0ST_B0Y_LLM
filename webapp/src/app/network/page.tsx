@@ -1,6 +1,7 @@
 'use client';
 import { apiFetch } from '@/lib/api';
 import { useEffect, useState } from 'react';
+import { CollectiveHardware } from '@/components/network/CollectiveHardware';
 import { GlowCard } from '@/components/ui/GlowCard';
 import { Cpu, Zap, Link2, Globe, CheckCircle, Clock, Activity } from 'lucide-react';
 
@@ -83,6 +84,8 @@ export default function NetworkPage() {
         </a>
       </div>
 
+      <CollectiveHardware />
+
       {/* Stats bar */}
       {stats && (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -118,7 +121,7 @@ export default function NetworkPage() {
           <div className="text-ghost-muted">Address</div>
           <div className="text-ghost-cyan break-all">{CONTRACT}</div>
           <div className="text-ghost-muted mt-2">Min stake</div>
-          <div className="text-ghost-green">0.01 ETH</div>
+          <div className="text-ghost-green">{MIN_STAKE} {STAKE_SYMBOL}</div>
         </div>
       </GlowCard>
 

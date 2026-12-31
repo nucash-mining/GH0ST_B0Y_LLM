@@ -3,6 +3,7 @@ import { priceUsage, CREDITS_PER_USD, type Charge } from './billing';
 import { WORK_SHARE } from './payout';
 import { recordJob } from './genesis-ledger';
 import { nodeAllocation } from './market';
+import type { JobUsage } from './live-hardware';
 import { randomUUID } from 'node:crypto';
 import { refreshModelPlan, modelPlanCredits } from './model-subscriptions';
 
@@ -22,6 +23,7 @@ export async function chargeUsage(opts: {
   private?: boolean;
   jobId?: string;              // queued job id; streamed requests get a fresh reference
   via?: 'stream' | 'queue';
+  usage?: JobUsage;            // hardware the host measured for this job
 }): Promise<Charge & { paidBy: string }> {
   const charge = priceUsage(opts.model, opts.inputTokens, opts.outputTokens);
   // Start a new 30-day period of a per-model plan first if one is due (outside the transaction).
@@ -108,7 +110,7 @@ export async function chargeUsage(opts: {
       .then(n => recordJob({
         jobId: opts.jobId ?? randomUUID(), nodeId, model: opts.model,
         inputTokens: charge.inputTokens, outputTokens: charge.outputTokens,
-        onGpu: !!n && nodeAllocation(n).vram > 0, via: opts.via ?? 'stream',
+        onGpu: !!n && nodeAllocation(n).vram > 0, via: opts.via ?? 'stream', usage: opts.usage,
       }))
       .catch(err => console.error('[genesis] job record:', err));
   }

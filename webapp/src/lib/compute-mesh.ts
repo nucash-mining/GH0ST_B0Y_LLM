@@ -1,25 +1,9 @@
 import { nodeAllocation } from './market';
 import { LADDER, LADDER_BY_ID, allocationCanRun, modelVramGb } from './model-ladder';
-/**
- * compute-mesh.ts
- *
- * VRAM-aware job routing and multi-node compute pooling.
- *
- * Routing priority:
- *   1. Single node that fits the model in VRAM (least-loaded first)
- *   2. Quantized fallback (smaller model on available node)
- *   3. Job queue (no nodes online → waits for one to come up)
- *
- * Multi-node combining (ComputeCluster):
- *   When no single node has enough VRAM, we build a cluster. The first node
- *   in the cluster acts as the primary inference server; other nodes are
- *   registered as RPC workers via llama.cpp --rpc (if the agent supports it).
- *   In Ollama-only mode, the cluster falls back to the single best node.
- */
+/** compute-mesh.ts — which online hosts can run a model, and the smaller models to fall back to. */
 
 import { mayServe } from './model-audit';
 import { prisma } from './prisma';
-import { isDirectlyReachable } from './host-reach';
 
 // ── Model VRAM requirements (GB) ──────────────────────────────────────────────
 
@@ -75,7 +59,7 @@ export function vramRequired(model: string): number {
  * Smaller models to try when the requested one can't be served: the explicit
  * fallbacks below, then every lower rung of the model ladder, best first.
  */
-function fallbacksFor(model: string): string[] {
+export function fallbacksFor(model: string): string[] {
   const explicit = QUANT_FALLBACK[model] ?? [];
   const req = LADDER_BY_ID[model];
   const lower = LADDER.filter(m => (req ? m.quality < req.quality : m.vramGb < vramRequired(model)))
@@ -88,8 +72,8 @@ function fallbacksFor(model: string): string[] {
 
 export type LiveNode = {
   id: string;
-  ollamaUrl: string;
-  peerUrl: string | null;
+  name: string;
+  msgPubKey: string | null;
   modelsLoaded: string[];
   tokensServed: number;
   vramGb: number | null;
@@ -113,8 +97,8 @@ export async function getLiveNodes(model?: string): Promise<LiveNode[]> {
     ],
     select: {
       id: true,
-      ollamaUrl: true,
-      peerUrl: true,
+      name: true,
+      msgPubKey: true,
       modelsLoaded: true,
       tokensServed: true,
       vramGb: true,
@@ -136,152 +120,6 @@ export async function getLiveNodes(model?: string): Promise<LiveNode[]> {
     .map(({ ramGb: _r, storageGb: _s, allocation: _a, ...n }) => n) as LiveNode[];
 }
 
-export async function getAllLiveNodes(): Promise<LiveNode[]> {
-  const cutoff = new Date(Date.now() - HEARTBEAT_TIMEOUT_MS);
-
-  const rows = await prisma.node.findMany({
-    where: {
-      approved: true,
-      status: 'active',
-      lastHeartbeat: { gte: cutoff },
-    },
-    orderBy: { tokensServed: 'asc' },
-    select: {
-      id: true,
-      ollamaUrl: true,
-      peerUrl: true,
-      modelsLoaded: true,
-      tokensServed: true,
-      vramGb: true,
-      benchmarkScore: true,
-      chainRegistered: true,
-    },
-  });
-
-  return rows as LiveNode[];
-}
-
-// ── Compute resolution ────────────────────────────────────────────────────────
-
-export type ComputeResolution =
-  | { type: 'single';   nodeId: string; url: string; model: string }
-  | { type: 'node-queue'; nodeId: string; model: string } // host not reachable from the oracle: it pulls the job
-  | { type: 'cluster';  clusterId: string; primaryNodeId: string; url: string; model: string; rpcUrls: string[] }
-  | { type: 'queued';   model: string }
-  | { type: 'fallback'; url: string; model: string }; // env OLLAMA_URL
-
-/**
- * Resolve where to run inference for the given model.
- * Prefers on-chain registered nodes.
- */
-export async function resolveCompute(
-  requestedModel: string,
-  jobId?: string,
-): Promise<ComputeResolution> {
-  const model = requestedModel || process.env.OLLAMA_DEFAULT_MODEL || 'qwen2.5:7b';
-
-  // 1. Try single node that has the model loaded and enough VRAM
-  const fit = await getLiveNodes(model);
-  if (fit.length > 0) {
-    // Prefer on-chain registered nodes
-    const onChain = fit.filter(n => n.chainRegistered);
-    const best = onChain.length > 0 ? onChain[0] : fit[0];
-    return hostRoute(best, model);
-  }
-
-  // 2. Try cluster: combine nodes with enough total VRAM
-  const needed = vramRequired(model);
-  const cluster = await buildCluster(model, needed, jobId);
-  if (cluster) return cluster;
-
-  // 3. Try quantized fallback
-  for (const fallbackModel of fallbacksFor(model)) {
-    const fbNodes = await getLiveNodes(fallbackModel);
-    if (fbNodes.length > 0) {
-      const best = fbNodes.find(n => n.chainRegistered) ?? fbNodes[0];
-      return hostRoute(best, fallbackModel);
-    }
-  }
-
-  // 4. Env fallback (centralized Ollama)
-  if (process.env.OLLAMA_URL) {
-    return { type: 'fallback', url: process.env.OLLAMA_URL, model };
-  }
-
-  // 5. Queue
-  return { type: 'queued', model };
-}
-
-/** Stream directly only from public addresses; otherwise the host pulls the job. */
-function hostRoute(node: LiveNode, model: string): ComputeResolution {
-  return isDirectlyReachable(node.ollamaUrl)
-    ? { type: 'single', nodeId: node.id, url: node.ollamaUrl, model }
-    : { type: 'node-queue', nodeId: node.id, model };
-}
-
-// ── Cluster building ──────────────────────────────────────────────────────────
-
-async function buildCluster(
-  model: string,
-  neededVram: number,
-  jobId?: string,
-): Promise<Extract<ComputeResolution, { type: 'cluster' }> | null> {
-  // Multi-node splitting needs llama.cpp RPC workers on every host, which the agent
-  // does not run yet. Without them the "primary" would be asked for a model it has
-  // not loaded (Ollama then fails or starts a huge download). Off unless explicitly
-  // enabled for hosts that advertise an RPC endpoint (peerUrl).
-  if (process.env.NODE_RPC_CLUSTER !== '1') return null;
-  const all = (await getAllLiveNodes()).filter(n => !!n.peerUrl && isDirectlyReachable(n.ollamaUrl));
-  if (all.length < 2) return null;
-
-  // Greedy: pick nodes until combined VRAM >= needed
-  let accumulated = 0;
-  const selected: LiveNode[] = [];
-
-  // Prefer on-chain nodes first
-  const sorted = [...all].sort((a, b) => {
-    if (a.chainRegistered && !b.chainRegistered) return -1;
-    if (!a.chainRegistered && b.chainRegistered) return 1;
-    return (b.vramGb ?? 0) - (a.vramGb ?? 0);
-  });
-
-  for (const node of sorted) {
-    selected.push(node);
-    accumulated += node.vramGb ?? 0;
-    if (accumulated >= neededVram) break;
-  }
-
-  if (accumulated < neededVram) return null; // not enough combined VRAM
-
-  const primary = selected[0];
-  const rpcNodes = selected.slice(1);
-
-  // Record in DB
-  const cluster = await prisma.computeCluster.create({
-    data: {
-      jobId: jobId ?? `cluster-${Date.now()}`,
-      model,
-      status: 'running',
-      nodes: {
-        create: selected.map((n, i) => ({
-          nodeId: n.id,
-          layerStart: null,
-          layerEnd: null,
-        })),
-      },
-    },
-  });
-
-  return {
-    type: 'cluster',
-    clusterId: cluster.id,
-    primaryNodeId: primary.id,
-    url: primary.ollamaUrl,
-    model,
-    rpcUrls: rpcNodes.map(n => n.peerUrl ?? n.ollamaUrl),
-  };
-}
-
 // ── Earnings recording ────────────────────────────────────────────────────────
 
 export async function recordNodeUsage(
@@ -300,71 +138,4 @@ export async function recordNodeUsage(
       data: { nodeId, userId, tokens, usdValue },
     }),
   ]);
-}
-
-export async function recordClusterUsage(
-  clusterId: string,
-  userId: string,
-  tokens: number,
-): Promise<void> {
-  const cluster = await prisma.computeCluster.findUnique({
-    where: { id: clusterId },
-    include: { nodes: true },
-  });
-  if (!cluster) return;
-
-  const perNode = Math.floor(tokens / cluster.nodes.length);
-  const usdPerNode = perNode / Number(process.env.TOKENS_PER_USD ?? 100_000);
-
-  await prisma.$transaction([
-    ...cluster.nodes.map(cn =>
-      prisma.node.update({
-        where: { id: cn.nodeId },
-        data: { tokensServed: { increment: perNode } },
-      }),
-    ),
-    ...cluster.nodes.map(cn =>
-      prisma.nodeEarning.create({
-        data: { nodeId: cn.nodeId, userId, tokens: perNode, usdValue: usdPerNode },
-      }),
-    ),
-    prisma.computeCluster.update({
-      where: { id: clusterId },
-      data: { status: 'complete' },
-    }),
-  ]);
-}
-
-// ── Peer list (for agent discovery) ──────────────────────────────────────────
-
-export type PeerInfo = {
-  id: string;
-  peerUrl: string;
-  vramGb: number | null;
-  modelsLoaded: string[];
-  benchmarkScore: number | null;
-};
-
-export async function getPeerList(): Promise<PeerInfo[]> {
-  const cutoff = new Date(Date.now() - HEARTBEAT_TIMEOUT_MS);
-
-  const rows = await prisma.node.findMany({
-    where: {
-      approved: true,
-      status: 'active',
-      lastHeartbeat: { gte: cutoff },
-      peerUrl: { not: null },
-    },
-    select: {
-      id: true,
-      peerUrl: true,
-      vramGb: true,
-      modelsLoaded: true,
-      benchmarkScore: true,
-    },
-  });
-
-  return rows
-    .filter(r => r.peerUrl !== null)
-    .map(r => ({ ...r, peerUrl: r.peerUrl! }));
 }

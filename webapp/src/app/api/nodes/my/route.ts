@@ -2,6 +2,7 @@ import { getSession } from '@/lib/session';
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { computersOf, operatorOf, withToken } from '@/lib/operator';
+import { cleanAddress, cleanInt, cleanText, readJson } from '@/lib/guard';
 import { sanitizeAllocation } from '@/lib/hardware-pricing';
 
 export async function GET(req: NextRequest) {
@@ -31,8 +32,11 @@ export async function PATCH(req: NextRequest) {
 
   const operatorEmail = operatorOf(session.user);
 
-  const body = await req.json();
-  const { name, ollamaUrl, gpuModel, vramGb, storageGb, walletAddress: payout } = body;
+  const read = await readJson(req);
+  if ('error' in read) return read.error;
+  const { body } = read;
+  const name = cleanText(body.name, 60), payout = cleanAddress(body.walletAddress);
+  const gpuModel = cleanText(body.gpuModel), vramGb = cleanInt(body.vramGb, 4096), storageGb = cleanInt(body.storageGb, 10_000_000);
   const allocation = body.allocation !== undefined ? sanitizeAllocation(body.allocation) : undefined;
   const hoursPerDay = body.hoursPerDay !== undefined
     ? Math.min(24, Math.max(1, Math.round(Number(body.hoursPerDay) || 24)))
@@ -53,7 +57,6 @@ export async function PATCH(req: NextRequest) {
       where: { id: existing.id },
       data: {
         ...(name ? { name } : {}),
-        ...(ollamaUrl ? { ollamaUrl } : {}),
         ...(gpuModel !== undefined ? { gpuModel } : {}),
         ...(vramGb !== undefined ? { vramGb } : {}),
         ...(storageGb !== undefined ? { storageGb } : {}),

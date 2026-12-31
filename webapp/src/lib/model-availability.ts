@@ -1,6 +1,7 @@
 import { mayServe } from './model-audit';
 import { prisma } from './prisma';
 import { nodeAllocation } from './market';
+import { slotsOf } from './host-slots';
 import { LADDER, fitOn, type LadderModel } from './model-ladder';
 
 const ONLINE_WINDOW_MS = 5 * 60 * 1000;
@@ -12,7 +13,7 @@ const CACHE_MS = 15_000;
  */
 const AUTO_UPGRADE_MIN_IDLE = Number(process.env.AUTO_UPGRADE_MIN_IDLE ?? 2);
 
-export type ModelStatus = 'ready' | 'available' | 'cluster' | 'unavailable';
+export type ModelStatus = 'ready' | 'available' | 'unavailable';
 
 export type ModelAvailability = {
   id: string;
@@ -21,9 +22,9 @@ export type ModelAvailability = {
   tier: LadderModel['tier'];
   quality: number;
   status: ModelStatus;
-  /** ready: loaded on a node that fits. available: fits a node, needs a pull. cluster: only by pooling VRAM. */
+  /** ready: loaded on a node that fits. available: fits a node, needs a pull. */
   nodesReady: number;     // fitting nodes with the model loaded
-  nodesIdle: number;      // …of which not running a job right now
+  nodesIdle: number;      // …of which have room for a chat right now
   nodesFit: number;       // fitting nodes (loaded or not)
   bestTokensPerSec: number | null;
   vramGb: number;
@@ -40,24 +41,26 @@ export type NetworkModels = {
 let cache: { at: number; data: NetworkModels } | null = null;
 
 type LiveRow = {
-  id: string; ollamaUrl: string; modelsLoaded: string[]; peerUrl: string | null; tokensServed: number;
+  id: string; modelsLoaded: string[]; tokensServed: number;
   benchmarkScore: number | null; chainRegistered: boolean;
   allocation: unknown; vramGb: number | null; ramGb: number | null; storageGb: number | null;
 };
 
-async function liveNodes(): Promise<{ nodes: LiveRow[]; busy: Set<string> }> {
+async function liveNodes(): Promise<{ nodes: LiveRow[]; running: Map<string, string[]> }> {
   const cutoff = new Date(Date.now() - ONLINE_WINDOW_MS);
   const [nodes, busyJobs] = await Promise.all([
     prisma.node.findMany({
       where: { approved: true, status: 'active', lastHeartbeat: { gte: cutoff } },
       select: {
-        id: true, ollamaUrl: true, modelsLoaded: true, peerUrl: true, tokensServed: true, benchmarkScore: true,
+        id: true, modelsLoaded: true, tokensServed: true, benchmarkScore: true,
         chainRegistered: true, allocation: true, vramGb: true, ramGb: true, storageGb: true,
       },
     }),
-    prisma.inferenceJob.findMany({ where: { status: 'processing' }, select: { nodeId: true } }),
+    prisma.inferenceJob.findMany({ where: { status: 'processing' }, select: { nodeId: true, model: true } }),
   ]);
-  return { nodes, busy: new Set(busyJobs.map(j => j.nodeId).filter(Boolean) as string[]) };
+  const running = new Map<string, string[]>();
+  for (const j of busyJobs) if (j.nodeId) running.set(j.nodeId, [...(running.get(j.nodeId) ?? []), j.model]);
+  return { nodes, running };
 }
 
 function hasModel(n: LiveRow, id: string) {
@@ -67,7 +70,12 @@ function hasModel(n: LiveRow, id: string) {
 
 export async function getNetworkModels(): Promise<NetworkModels> {
   if (cache && Date.now() - cache.at < CACHE_MS) return cache.data;
-  const { nodes, busy } = await liveNodes();
+  const { nodes, running } = await liveNodes();
+  // A host takes another chat while it has room, but only for the model it is running.
+  const free = (nodeId: string, model: string) => {
+    const now = running.get(nodeId) ?? [];
+    return now.length < slotsOf(nodeId) && now.every(m => m === model);
+  };
 
   const allocs = nodes.map(n => ({ n, a: nodeAllocation(n) }));
   // A loaded model only counts once the node passed an audit for it (lib/model-audit.ts).
@@ -76,7 +84,6 @@ export async function getNetworkModels(): Promise<NetworkModels> {
     const tag = n.modelsLoaded.find(x => x === m.id || x === `${m.id}:latest` || x.startsWith(`${m.id}-`)) ?? m.id;
     if (await mayServe(n.id, tag)) serveOk.add(`${n.id}|${m.id}`);
   })));
-  const poolVram = allocs.filter(x => x.n.peerUrl).reduce((s, x) => s + x.a.vram, 0);
 
   const models: ModelAvailability[] = LADDER.map(m => {
     let nodesFit = 0, nodesReady = 0, nodesIdle = 0;
@@ -87,13 +94,12 @@ export async function getNetworkModels(): Promise<NetworkModels> {
       nodesFit++;
       if (hasModel(n, m.id) && serveOk.has(`${n.id}|${m.id}`)) {
         nodesReady++;
-        if (!busy.has(n.id)) nodesIdle++;
+        if (free(n.id, m.id)) nodesIdle++;
         best = Math.max(best ?? 0, fit.tokensPerSec);
       }
     }
     const status: ModelStatus = nodesReady > 0 ? 'ready'
       : nodesFit > 0 ? 'available'
-      : poolVram >= m.vramGb * 1.15 ? 'cluster'      // pooled over llama.cpp RPC, ~15% overhead
       : 'unavailable';
     return {
       id: m.id, label: m.label, paramsB: m.paramsB, tier: m.tier, quality: m.quality, status,

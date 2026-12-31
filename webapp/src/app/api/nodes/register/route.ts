@@ -1,7 +1,7 @@
 import { getSession } from '@/lib/session';
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { listModels, isOllamaRunning } from '@/lib/ollama';
+import { cleanAddress, cleanInt, cleanText, LOCAL_OLLAMA, readJson } from '@/lib/guard';
 import { newAgentToken } from '@/lib/node-auth';
 import { MAX_COMPUTERS, computersOf, freeName, operatorOf } from '@/lib/operator';
 
@@ -18,20 +18,18 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: 'Unauthorized: no email or wallet found in session' }, { status: 401 });
   }
 
-  const { nodeId, ollamaUrl, name, gpuModel, vramGb, storageGb, walletAddress } = await req.json();
+  const read = await readJson(req);
+  if ('error' in read) return read.error;
+  const { body } = read;
+  const nodeId = typeof body.nodeId === 'string' ? body.nodeId : undefined;
+  const name = cleanText(body.name, 60);
+  if (!name) return Response.json({ error: 'name is required' }, { status: 400 });
 
-  if (!ollamaUrl || !name) {
-    return Response.json({ error: 'ollamaUrl and name are required' }, { status: 400 });
-  }
-
-  const reachable = await isOllamaRunning(ollamaUrl);
-  if (!reachable) {
-    return Response.json({ error: 'Cannot reach Ollama at the provided URL' }, { status: 400 });
-  }
-
-  const modelsLoaded = await listModels(ollamaUrl);
-
-  const data = { ollamaUrl, name, gpuModel, vramGb, storageGb, walletAddress: walletAddress || undefined, modelsLoaded, lastHeartbeat: new Date() };
+  // The model engine stays on the computer's own loopback address. Models come from its agent.
+  const data = {
+    name, ollamaUrl: LOCAL_OLLAMA, gpuModel: cleanText(body.gpuModel), vramGb: cleanInt(body.vramGb, 4096),
+    storageGb: cleanInt(body.storageGb, 10_000_000), walletAddress: cleanAddress(body.walletAddress),
+  };
   const mine = await computersOf(operatorEmail);
   const own = nodeId ? mine.find(n => n.id === nodeId) : undefined;
   if (nodeId && !own) return Response.json({ error: 'That computer is not on this account' }, { status: 404 });
@@ -43,7 +41,7 @@ export async function POST(req: NextRequest) {
     ? await prisma.node.update({ where: { id: own.id }, data })
     : await prisma.node.create({
         data: {
-          ...data, operatorEmail, name: freeName(name, mine.map(n => n.name)),
+          ...data, operatorEmail, modelsLoaded: [], name: freeName(name, mine.map(n => n.name)),
           status: 'pending', approved: false, agentToken: newAgentToken(),
         },
       });

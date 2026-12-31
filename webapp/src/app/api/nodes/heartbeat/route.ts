@@ -1,8 +1,7 @@
 import { getAgentNode } from '@/lib/node-auth';
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { listModels } from '@/lib/ollama';
-import { isDirectlyReachable, sanitizeModelList } from '@/lib/host-reach';
+import { sanitizeModelList } from '@/lib/host-reach';
 import { nodeAllocation } from '@/lib/market';
 import { provenAllocation, sanitizeAllocation } from '@/lib/hardware-pricing';
 import { recordUptime, maybeSettle } from '@/lib/payout';
@@ -11,28 +10,29 @@ import { servableModels } from '@/lib/network-power';
 import { maybeAudit, referenceModels, AUDIT_ENFORCE } from '@/lib/model-audit';
 import { modelsForAllocation, upgradesForAllocation } from '@/lib/model-ladder';
 import { recordModelUptime } from '@/lib/plan-payouts';
+import { allow, cleanInt, cleanText, LOCAL_OLLAMA, readJson, tooMany } from '@/lib/guard';
+import { saveSample } from '@/lib/live-hardware';
+import { isPubKey } from '@/lib/wattx-seal';
+import { saveSlots } from '@/lib/host-slots';
 
 export async function POST(req: NextRequest) {
-  const auth = req.headers.get('authorization')?.replace('Bearer ', '').trim();
-  if (!auth) return Response.json({ error: 'Missing token' }, { status: 401 });
-
-  const body = await req.json().catch(() => ({}));
-  const {
-    ollamaUrl: reportedUrl,
-    peerUrl,
-    gpuModel,
-    cpuModel,
-    vramGb,
-    ramGb,
-    hardwareFingerprint,
-    benchmarkScore,
-    agentVersion,
-    storageGb,
-  } = body;
-
   const node = await getAgentNode(req);
+  if (!node) return Response.json({ error: 'Unknown agent token' }, { status: 401 });
+  if (!allow(`beat:${node.id}`, 12)) return tooMany();
+  const read = await readJson(req, 16_000);
+  if ('error' in read) return read.error;
+  const { body } = read;
 
-  if (!node) return Response.json({ error: 'Node not found' }, { status: 404 });
+  // Everything below is shown to other people or used in sums, so only clean values are kept.
+  const gpuModel = cleanText(body.gpuModel), cpuModel = cleanText(body.cpuModel);
+  const vramGb = cleanInt(body.vramGb, 4096), ramGb = cleanInt(body.ramGb, 65536), storageGb = cleanInt(body.storageGb, 10_000_000);
+  const agentVersion = cleanText(body.agentVersion, 24);
+  const hardwareFingerprint = typeof body.hardwareFingerprint === 'string' && /^[\w:-]{8,128}$/.test(body.hardwareFingerprint) ? body.hardwareFingerprint : undefined;
+  // No key (an agent from before encrypted chat): it gets model checks but no chats.
+  const msgPubKey = isPubKey(body.msgPubKey) ? body.msgPubKey : null;
+  if (body.live && typeof body.live === 'object') saveSample(node.id, body.live as Record<string, unknown>);
+
+  saveSlots(node.id, body.chats);
 
   // The operator can change what they share from the agent itself (desktop node manager):
   // the agent token already controls this node, so it may set this node's allocation.
@@ -51,15 +51,8 @@ export async function POST(req: NextRequest) {
   const hours = Number(body.hoursPerDay);
   if (Number.isFinite(hours) && hours >= 1) allocationUpdate.hoursPerDay = Math.min(24, Math.round(hours));
 
-  const ollamaUrl   = reportedUrl ?? node.ollamaUrl;
-  // Ask the host's Ollama only when the oracle really reaches THAT host; a loopback or
-  // LAN URL would list the oracle's own models instead. Otherwise trust what the agent
-  // reports about its own Ollama (it only receives jobs for models it really runs:
-  // a job for a missing model fails and earns nothing).
-  const reported = sanitizeModelList(body.models);
-  const modelsLoaded = isDirectlyReachable(ollamaUrl)
-    ? await listModels(ollamaUrl).catch(() => reported ?? node.modelsLoaded)
-    : (reported ?? node.modelsLoaded);
+  // What the agent reports about its own Ollama. The oracle never connects to a host.
+  const modelsLoaded = sanitizeModelList(body.models) ?? node.modelsLoaded;
 
   const now = new Date();
   noteHostContact(node);   // first contact after being offline → host_online blocks
@@ -70,16 +63,15 @@ export async function POST(req: NextRequest) {
       uptimeMarkAt:  now,
       status:        'active',
       modelsLoaded,
-      ...(ollamaUrl            ? { ollamaUrl }            : {}),
-      ...(peerUrl              ? { peerUrl }              : {}),
+      ollamaUrl: LOCAL_OLLAMA,
+      msgPubKey,
       ...(gpuModel             ? { gpuModel }             : {}),
       ...(cpuModel             ? { cpuModel }             : {}),
       ...(vramGb               ? { vramGb }               : {}),
       ...(ramGb                ? { ramGb }                : {}),
       ...(hardwareFingerprint  ? { hardwareFingerprint }  : {}),
-      ...(benchmarkScore       ? { benchmarkScore }       : {}),
       ...(agentVersion         ? { agentVersion }         : {}),
-      ...(typeof storageGb === 'number' && storageGb > 0 ? { storageGb: Math.round(storageGb) } : {}),
+      ...(storageGb            ? { storageGb }            : {}),
       ...allocationUpdate,
     },
   });
@@ -97,25 +89,12 @@ export async function POST(req: NextRequest) {
   const verifiable = await referenceModels().catch(() => new Map<string, string>());
   void maybeSettle();
 
-  // Return peer list so the agent knows who else is online
-  const peers = await prisma.node.findMany({
-    where: {
-      approved:      true,
-      status:        'active',
-      lastHeartbeat: { gte: new Date(Date.now() - 5 * 60 * 1000) },
-      id:            { not: node.id },
-      peerUrl:       { not: null },
-    },
-    select: { id: true, peerUrl: true, vramGb: true, modelsLoaded: true },
-    take: 20,
-  });
-
   return Response.json({
     ok:          true,
     modelsLoaded,
     nodeId:      node.id,
     chainRegistered: node.chainRegistered,
-    peers,
+    peers: [],   // hosts are not told each other's addresses
     // What the operator chose to share; the agent enforces vram/cpu limits.
     allocation:  nodeAllocation(updated),
     // Models that run smoothly on that allocation; the agent pulls any it's missing.

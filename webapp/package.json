@@ -9,11 +9,14 @@
     "db:push": "prisma db push",
     "db:studio": "prisma studio",
     "db:generate": "prisma generate",
+    "test:seal": "node --import ./tests/ts.mjs --experimental-strip-types --test tests/*.test.*",
     "build:pages": "node scripts/build-pages.mjs",
     "start:api": "next start -H 127.0.0.1 -p ${PORT:-3000}"
   },
   "dependencies": {
     "@auth/prisma-adapter": "^2.11.2",
+    "@noble/curves": "1.4.0",
+    "@noble/hashes": "1.4.0",
     "@prisma/client": "5.16.0",
     "@rainbow-me/rainbowkit": "2.1.6",
     "@stripe/stripe-js": "4.1.0",

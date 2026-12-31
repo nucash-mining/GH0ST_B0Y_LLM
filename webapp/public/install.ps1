@@ -36,7 +36,7 @@ if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) {
 }
 
 Write-Host "[+] Installing Python dependencies..." -ForegroundColor Cyan
-python -m pip install rich --quiet
+python -m pip install rich cryptography --quiet
 
 if (-not $Token) {
     Write-Host ""

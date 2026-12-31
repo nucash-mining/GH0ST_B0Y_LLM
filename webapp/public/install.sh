@@ -79,7 +79,7 @@ if ! python3 -m venv "$INSTALL_DIR/venv" 2>/dev/null; then
   exit 1
 fi
 "$PY" -m pip install --quiet --upgrade pip
-"$PY" -m pip install --quiet rich
+"$PY" -m pip install --quiet rich cryptography
 
 if [ -z "$TOKEN" ]; then
   echo ""

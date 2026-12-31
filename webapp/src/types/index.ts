@@ -5,6 +5,9 @@ export interface ChatMessage {
   tokensUsed?: number;
   queued?: boolean;
   timestamp: Date;
+  error?: boolean;     // the text is an error, not an answer
+  hostKey?: string;    // fingerprint of the key the message was encrypted to
+  hardware?: import('@/lib/live-hardware').JobUsage;
   usage?: { inputTokens: number; outputTokens: number; credits: number; costUsd: number; paidBy?: string };
   servedBy?: string;   // model that actually answered (auto/fallback), or 'local · <model>'
 }

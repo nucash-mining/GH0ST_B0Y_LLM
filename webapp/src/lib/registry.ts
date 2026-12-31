@@ -16,6 +16,12 @@ export const altcoinchain = defineChain({
 
 export const SUPPORTED_CHAINS = [altcoinchain, polygon, sepolia, mainnet] as const;
 
+/** Chains the site offers for accounts and chat. More are added here once the contracts are on them. */
+export const ACCOUNT_CHAINS = [altcoinchain, polygon, sepolia] as const;
+export type AccountChainId = (typeof ACCOUNT_CHAINS)[number]['id'];
+export const chainById = (id: number): Chain => SUPPORTED_CHAINS.find(c => c.id === id) ?? altcoinchain;
+export const addressOn = (chain: Chain, a: string) => `${chain.blockExplorers?.default.url ?? ''}/address/${a}`;
+
 export const REGISTRY_ADDRESS = (process.env.NEXT_PUBLIC_REGISTRY_ADDRESS
   ?? '0x74787283EDaE16F3521A13e27be1ea0201638741') as `0x${string}`;
 

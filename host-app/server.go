@@ -133,8 +133,8 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		"version": appVersion, "hardware": h.hw, "sharing": h.sharing, "status": h.status, "error": h.lastError,
 		"nodeId": h.nodeID, "lastBeat": h.lastBeat, "assigned": h.assigned, "recommended": h.recommend,
 		"upgrades": h.upgrades, "hardwareGrew": h.hwGrew,
-		"ollama":     map[string]any{"running": h.ollamaUp, "installed": FindBinary() != "" || h.ollamaUp, "version": h.ollamaVer, "models": h.models},
-		"currentJob": h.currentJob, "pulls": pulls, "jobs": recent, "logs": logs,
+		"ollama": map[string]any{"running": h.ollamaUp, "installed": FindBinary() != "" || h.ollamaUp, "version": h.ollamaVer, "models": h.models},
+		"chats":  len(h.running), "slots": h.slots, "pulls": pulls, "jobs": recent, "logs": logs,
 		"me": h.me, "meError": h.meErr, "meAt": h.meAt,
 		"config": map[string]any{
 			"api": h.cfg.API, "hasToken": strings.TrimSpace(h.cfg.Token) != "", "allocation": h.cfg.Allocation,

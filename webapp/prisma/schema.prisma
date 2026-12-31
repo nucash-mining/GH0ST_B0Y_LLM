@@ -150,6 +150,7 @@ model Node {
   hardwareFingerprint String? // keccak256(gpu+cpu+disk) reported by agent
   benchmarkScore      Int? // tokens/sec × 100
   agentVersion        String?
+  msgPubKey           String? // secp256k1 key the running agent opens sealed chat requests with (new at each start)
 
   // provider allocation (how much of each component is shared) — see lib/hardware-pricing.ts
   allocation  Json? // { vram, cpu, ram, storage, bandwidth }
@@ -285,10 +286,18 @@ model InferenceJob {
   private      Boolean   @default(false) // content wiped once delivered
   targetNodeId String? // own-node-only routing
   options      Json? // Ollama decoding options (temperature, seed, top_k, top_p, num_predict)
+  sealed       String? // chat request, encrypted to the host (lib/wattx-seal.ts)
+  clientPub    String? // one-time key the answer is encrypted to
+  hostPub      String? // host key the request was encrypted to
+  sealedResult String? // answer, encrypted to clientPub; wiped once delivered
+  usage        Json? // hardware this process used, measured by the host
   audit        Boolean   @default(false) // hidden model-verification probe: never billed or paid
   createdAt    DateTime  @default(now())
   claimedAt    DateTime?
   completedAt  DateTime?
+
+  @@index([status, targetNodeId])
+  @@index([userId, status])
 }
 
 model NodeApplication {

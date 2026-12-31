@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -19,9 +20,11 @@ type Ollama struct {
 }
 
 type OllamaModel struct {
-	Name    string `json:"name"`
-	Size    int64  `json:"size"`
-	Details struct {
+	Name        string `json:"name"`
+	Size        int64  `json:"size"`
+	RemoteHost  string `json:"remote_host"`
+	RemoteModel string `json:"remote_model"`
+	Details     struct {
 		ParameterSize string `json:"parameter_size"`
 		Quantization  string `json:"quantization_level"`
 	} `json:"details"`
@@ -111,9 +114,21 @@ type ChatResult struct {
 	Duration     time.Duration
 }
 
+// identity must match webapp/src/lib/identity.ts word for word: model checks compare answers given the same prompt.
+const identity = "You are the assistant of GH0ST_B0Y EV-LLM, a network of computers that people host and share. You run the open-weight model {model} on one of those computers. The model's original developer trained it, but does not run it here: this network does not send chats to the developer's servers or to a cloud AI service. If asked who you are, where you run or what hardware you use, answer from these facts. You can't see the exact hardware of the computer that is answering; say so instead of guessing. Otherwise just help, without bringing this up."
+
+// withIdentity tells the model where it really runs; otherwise Qwen says it is on Alibaba Cloud.
+func withIdentity(model string, messages []Turn) []Turn {
+	own := strings.ReplaceAll(identity, "{model}", model)
+	if len(messages) > 0 && messages[0].Role == "system" {
+		return append([]Turn{{"system", own + "\n\n" + messages[0].Content}}, messages[1:]...)
+	}
+	return append([]Turn{{"system", own}}, messages...)
+}
+
 // Chat runs one job. Only decoding options pass through (see jobOptions).
-func (o *Ollama) Chat(model string, messages json.RawMessage, options map[string]any) (ChatResult, error) {
-	body := map[string]any{"model": model, "messages": messages, "stream": false}
+func (o *Ollama) Chat(model string, messages []Turn, options map[string]any) (ChatResult, error) {
+	body := map[string]any{"model": model, "messages": withIdentity(model, messages), "stream": false}
 	if len(options) > 0 {
 		body["options"] = options
 	}
@@ -206,6 +221,9 @@ func jobOptions(raw map[string]any, a Allocation) map[string]any {
 			n = 4096
 		}
 		out["num_predict"] = n
+	}
+	if _, ok := out["num_predict"]; !ok {
+		out["num_predict"] = 4096
 	}
 	out["num_thread"] = max(1, a.CPU)
 	if a.VRAM <= 0 {

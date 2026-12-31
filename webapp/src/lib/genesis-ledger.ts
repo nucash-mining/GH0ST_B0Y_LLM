@@ -114,6 +114,7 @@ export function recordHostOnline(node: { id: string; name?: string | null; gpuMo
 /** A job finished on a host: prompt → INPUT, reply → OUTPUT, compute → GPU or CPU. */
 export function recordJob(opts: {
   jobId: string; nodeId: string; model: string; inputTokens: number; outputTokens: number; onGpu: boolean; via: 'stream' | 'queue';
+  usage?: { seconds: number; gpuSeconds: number | null; vramMb: number | null; energyWh: number | null };
 }): void {
   const ref = jobRef(opts.jobId);
   const base = { job: ref, nodeId: opts.nodeId, model: opts.model };
@@ -121,6 +122,7 @@ export function recordJob(opts: {
   record('output', 'job_output', { ...base, tokens: opts.outputTokens });
   record(opts.onGpu ? 'gpu' : 'cpu', 'job_compute', {
     ...base, tokens: opts.inputTokens + opts.outputTokens, via: opts.via,
+    ...(opts.usage ? { seconds: opts.usage.seconds, gpuSeconds: opts.usage.gpuSeconds, vramMb: opts.usage.vramMb, energyWh: opts.usage.energyWh } : {}),
   });
 }
 

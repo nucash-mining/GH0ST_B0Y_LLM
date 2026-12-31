@@ -49,9 +49,13 @@ func (h *Host) StartEngine() error {
 	hw := h.hw
 	h.mu.Unlock()
 	a := h.allocation()
+	slots := h.wantSlots()
 	env := []string{
 		"OLLAMA_HOST=127.0.0.1:" + strconv.Itoa(enginePort), "OLLAMA_MODELS=" + h.modelsDir(),
-		"OLLAMA_MAX_LOADED_MODELS=1", "OLLAMA_NUM_PARALLEL=1", "OLLAMA_KEEP_ALIVE=3m", "OLLAMA_NO_CLOUD=1", "OLLAMA_LOAD_TIMEOUT=20m",
+		"OLLAMA_MAX_LOADED_MODELS=1", "OLLAMA_NUM_PARALLEL=" + strconv.Itoa(slots), "OLLAMA_KEEP_ALIVE=3m", "OLLAMA_NO_CLOUD=1", "OLLAMA_LOAD_TIMEOUT=20m",
+	}
+	if slots > 1 { // the engine sets this much memory aside for every chat
+		env = append(env, "OLLAMA_CONTEXT_LENGTH="+strconv.Itoa(chatContext(a)))
 	}
 	if a.VRAM <= 0 {
 		env = append(env, "CUDA_VISIBLE_DEVICES=-1", "HIP_VISIBLE_DEVICES=-1", "ROCR_VISIBLE_DEVICES=-1", "OLLAMA_VULKAN=0")
@@ -66,12 +70,20 @@ func (h *Host) StartEngine() error {
 	if err := os.MkdirAll(h.modelsDir(), 0o755); err != nil {
 		return err
 	}
+	box, err := engineSandbox(bin, h.modelsDir(), dataDir())
+	if err != nil {
+		return err
+	}
+	env = append(env, box...)
 	if _, err := h.group.Start("model engine", h.limits(), "", env, filepath.Join(configDir(), "ollama.log"), bin, "serve"); err != nil {
 		return err
 	}
 	for i := 0; i < 80; i++ {
 		time.Sleep(250 * time.Millisecond)
 		if h.ollama.Running() {
+			h.mu.Lock()
+			h.slots = slots
+			h.mu.Unlock()
 			if a.VRAM > 0 && hw.VRAMGB > 0 && !seesGPU() {
 				h.logf("warn", "The model engine can't use this GPU, so models run on the CPU, slowly. Update the GPU driver, or install Ollama again")
 			}

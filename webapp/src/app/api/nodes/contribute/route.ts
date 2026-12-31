@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { newAgentToken } from '@/lib/node-auth';
 import { MAX_COMPUTERS, computersOf, freeName, operatorOf, withToken } from '@/lib/operator';
+import { cleanAddress, cleanInt, cleanText, LOCAL_OLLAMA, readJson } from '@/lib/guard';
 import { sanitizeAllocation } from '@/lib/hardware-pricing';
 
 export async function POST(req: NextRequest) {
@@ -17,9 +18,12 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: 'Unauthorized: no email or wallet in session' }, { status: 401 });
   }
 
-  const body = await req.json();
-  const { walletAddress, gpuModel, cpuModel, vramGb, ramGb, storageGb } = body;
-  const name = String(body.name ?? '').trim().slice(0, 60);
+  const read = await readJson(req);
+  if ('error' in read) return read.error;
+  const { body } = read;
+  const name = cleanText(body.name, 60);
+  const walletAddress = cleanAddress(body.walletAddress), gpuModel = cleanText(body.gpuModel), cpuModel = cleanText(body.cpuModel);
+  const vramGb = cleanInt(body.vramGb, 4096), ramGb = cleanInt(body.ramGb, 65536), storageGb = cleanInt(body.storageGb, 10_000_000);
   const allocation = sanitizeAllocation(body.allocation);
   const hoursPerDay = Math.min(24, Math.max(1, Math.round(Number(body.hoursPerDay) || 24)));
 
@@ -30,7 +34,7 @@ export async function POST(req: NextRequest) {
 
   // Legacy `resources` tags, derived from the allocation.
   const resources: string[] = Array.isArray(body.resources) && body.resources.length
-    ? body.resources
+    ? body.resources.filter((r): r is string => typeof r === 'string' && ['gpu', 'cpu', 'ram', 'storage', 'bandwidth', 'relay'].includes(r))
     : [
         allocation.vram > 0 && 'gpu',
         allocation.cpu > 0 && 'cpu',
@@ -70,7 +74,7 @@ export async function POST(req: NextRequest) {
   const node = await prisma.node.create({
     data: {
       operatorEmail,
-      ollamaUrl: '', // filled in by agent on first heartbeat
+      ollamaUrl: LOCAL_OLLAMA,
       name: freeName(name, mine.map(n => n.name)),
       nodeType: 'pc',
       status: 'pending',

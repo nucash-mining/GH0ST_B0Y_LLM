@@ -24,11 +24,11 @@ export async function POST(req: NextRequest) {
   if (!node) return Response.json({ error: 'Node not found' }, { status: 404 });
 
   const { tokensProduced, elapsedMs } = await req.json().catch(() => ({}));
-  if (!tokensProduced || !elapsedMs || elapsedMs <= 0) {
+  if (![tokensProduced, elapsedMs].every(n => typeof n === 'number' && Number.isFinite(n) && n > 0)) {
     return Response.json({ error: 'tokensProduced and elapsedMs required' }, { status: 400 });
   }
 
-  const tokensPerSec   = (tokensProduced / elapsedMs) * 1000;
+  const tokensPerSec   = Math.min(1000, (tokensProduced / elapsedMs) * 1000);
   const benchmarkScore = Math.round(tokensPerSec * 100);
 
   await prisma.node.update({

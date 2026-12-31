@@ -98,3 +98,25 @@ func ollamaCandidates() []string {
 		filepath.Join(os.Getenv("ProgramFiles"), "Ollama", "ollama.exe"),
 	}
 }
+
+var procGetSystemTimes = kernel32.NewProc("GetSystemTimes")
+
+// cpuTimes returns busy and total CPU time of the whole computer since it started.
+func cpuTimes() (busy, total uint64, ok bool) {
+	var idle, kernel, user syscall.Filetime
+	if r, _, _ := procGetSystemTimes.Call(uintptr(unsafe.Pointer(&idle)), uintptr(unsafe.Pointer(&kernel)), uintptr(unsafe.Pointer(&user))); r == 0 {
+		return
+	}
+	n := func(f syscall.Filetime) uint64 { return uint64(f.HighDateTime)<<32 | uint64(f.LowDateTime) }
+	total = n(kernel) + n(user) // kernel time includes idle time
+	return total - n(idle), total, true
+}
+
+func memoryMB() (used, total float64, ok bool) {
+	var m memoryStatusEx
+	m.Length = uint32(unsafe.Sizeof(m))
+	if r, _, _ := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&m))); r == 0 {
+		return
+	}
+	return float64(m.TotalPhys-m.AvailPhys) / (1 << 20), float64(m.TotalPhys) / (1 << 20), true
+}

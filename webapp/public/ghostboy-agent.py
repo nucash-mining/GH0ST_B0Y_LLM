@@ -22,6 +22,8 @@ Usage: python3 ghostboy-agent.py --token YOUR_AGENT_TOKEN
 
 import argparse
 import atexit
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -36,17 +38,20 @@ import time
 import threading
 import urllib.request
 import urllib.error
+import urllib.parse
 from datetime import datetime
 
 API_BASE = os.environ.get("GHOSTBOY_API", "https://llm-api.wattxchange.app").rstrip("/")  # override with --api
-AGENT_VERSION = "1.5"
+AGENT_VERSION = "1.6"
 AGENT_UA = f"GH0ST_B0Y-node-agent/{AGENT_VERSION} (+https://llm-api.wattxchange.app)"
-OLLAMA_BASE = "http://localhost:11434"
+OLLAMA_BASE = "http://127.0.0.1:11434"
 POLL_INTERVAL = 5      # seconds between job polls
+LIVE_INTERVAL = 10     # seconds between live hardware readings
 HEARTBEAT_INTERVAL = 60
 HEADLESS = False
 ALLOCATION_FILE = None
 NO_PULL = False
+CHATS = 1              # chats answered at once (--chats)
 
 
 def ollama_env():
@@ -54,16 +59,22 @@ def ollama_env():
     return dict(os.environ, OLLAMA_HOST=OLLAMA_BASE)
 
 
-# ── Try to import rich; install if missing ────────────────────────────────────
+# ── Packages the agent needs; installed if missing ────────────────────────────────────
 
-def ensure_rich():
-    try:
-        import rich  # noqa
-    except ImportError:
-        print("[GH0ST_B0Y] Installing display library (rich)...")
-        subprocess.check_call([sys.executable, "-m", "pip", "install", "rich", "-q"])
+def ensure_packages():
+    for module, why in (("rich", "display"), ("cryptography", "chat encryption")):
+        try:
+            __import__(module)
+        except ImportError:
+            print(f"[GH0ST_B0Y] Installing {module} ({why})...")
+            subprocess.check_call([sys.executable, "-m", "pip", "install", module, "-q"])
 
-ensure_rich()
+ensure_packages()
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from rich.console import Console
 from rich.layout import Layout
@@ -75,6 +86,95 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich import box
 
 console = Console()
+
+
+# ── Encrypted chat ────────────────────────────────────────────────────────────
+
+# WATTx encrypted messaging (WATTx Core, src/wallet/messaging.cpp): the key is SHA256(SHA256(compressed
+# secp256k1 shared point)), the payload nonce(12) || AES-256-GCM ciphertext || tag(16). The key pair is
+# made at every start and only lives in memory. No chat text is written to disk or to the log.
+MSG_KEY = ec.generate_private_key(ec.SECP256K1())
+MSG_PUB = MSG_KEY.public_key().public_bytes(Encoding.X962, PublicFormat.CompressedPoint).hex()
+MAX_SEALED, MAX_TURNS, MAX_CHARS, MAX_MEMORY, MAX_AGE = 400_000, 200, 160_000, 32_000, 15 * 60
+# Must match webapp/src/lib/identity.ts word for word: model checks compare answers given the same prompt.
+IDENTITY = "You are the assistant of GH0ST_B0Y EV-LLM, a network of computers that people host and share. You run the open-weight model {model} on one of those computers. The model's original developer trained it, but does not run it here: this network does not send chats to the developer's servers or to a cloud AI service. If asked who you are, where you run or what hardware you use, answer from these facts. You can't see the exact hardware of the computer that is answering; say so instead of guessing. Otherwise just help, without bringing this up."
+MEMORY_HEADER = "GH0ST.MD — the user's persistent instructions and memory:\n\n"
+
+
+class Refused(Exception):
+    """A job this computer won't run. Its text never holds chat content."""
+
+
+def shared_keys(pub):
+    """Both possible keys: the library gives the shared point's x only, and its y is even or odd."""
+    try:
+        point = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256K1(), bytes.fromhex(pub))
+    except (ValueError, TypeError):
+        raise Refused("bad public key")
+    x = MSG_KEY.exchange(ec.ECDH(), point)
+    return [hashlib.sha256(hashlib.sha256(head + x).digest()).digest() for head in (b"\x02", b"\x03")]
+
+
+def open_sealed(pub, sealed):
+    """Returns the message and the key that opened it (the answer uses the same one)."""
+    if not isinstance(sealed, str) or len(sealed) > MAX_SEALED:
+        raise Refused("sealed message is not valid")
+    try:
+        raw = base64.b64decode(sealed, validate=True)
+    except (binascii.Error, ValueError):
+        raise Refused("sealed message is not valid")
+    if len(raw) <= 28:
+        raise Refused("sealed message is not valid")
+    for key in shared_keys(pub):
+        try:
+            return json.loads(AESGCM(key).decrypt(raw[:12], raw[12:], None)), key
+        except InvalidTag:
+            continue
+        except ValueError:
+            break
+    raise Refused("sealed message can't be opened with this key")
+
+
+def seal(key, value):
+    nonce = os.urandom(12)
+    return base64.b64encode(nonce + AESGCM(key).encrypt(nonce, json.dumps(value, ensure_ascii=False).encode(), None)).decode()
+
+
+def clean_turns(v):
+    """Plain text from the user and the assistant. Other roles, images, tool calls and unknown fields are refused."""
+    if not isinstance(v, list) or not 0 < len(v) <= MAX_TURNS:
+        raise Refused("messages are not plain text turns")
+    total = 0
+    for m in v:
+        if not isinstance(m, dict) or set(m) != {"role", "content"} or m["role"] not in ("user", "assistant") or not isinstance(m["content"], str):
+            raise Refused("messages are not plain text turns")
+        total += len(m["content"])
+    if total > MAX_CHARS:
+        raise Refused("the conversation is too long")
+    return [{"role": m["role"], "content": m["content"]} for m in v]
+
+
+def read_job(job):
+    """Opens and checks a job before anything reaches the model: (messages, options, reply(text) -> body to send)."""
+    model = job.get("model")
+    if model not in get_loaded_models() and f"{model}:latest" not in get_loaded_models():
+        raise Refused("this computer does not share the model")
+    if not job.get("sealed"):   # only the network's own model checks may come unencrypted
+        return clean_turns(job.get("messages")), job.get("options"), lambda text: {"result": text}
+    r, key = open_sealed(job.get("clientPub"), job["sealed"])
+    if not isinstance(r, dict) or r.get("v") != 1 or r.get("t") != "req" or not re.fullmatch(r"[\w-]{8,64}", str(r.get("rid")), re.A):
+        raise Refused("not a chat request")
+    if r.get("model") != model:
+        raise Refused("model does not match the job")
+    ts = r.get("ts")
+    if not isinstance(ts, (int, float)) or abs(time.time() - ts / 1000) > MAX_AGE:
+        raise Refused("request is too old (is this computer's clock right?)")
+    messages, memory = clean_turns(r.get("messages")), r.get("memory") or ""
+    if not isinstance(memory, str) or len(memory) > MAX_MEMORY:
+        raise Refused("memory is not valid")
+    if memory.strip():
+        messages.insert(0, {"role": "system", "content": MEMORY_HEADER + memory.strip()})
+    return messages, r.get("options"), lambda text: {"sealedResult": seal(key, {"v": 1, "t": "res", "rid": r["rid"], "model": model, "content": text})}
 
 
 # ── Hardware detection ────────────────────────────────────────────────────────
@@ -169,6 +269,110 @@ def get_vram_used_mb():
         return None
 
 
+def read_gpu():
+    """Utilization %, memory used and total (MB), watts and temperature over all NVIDIA GPUs; {} without one."""
+    try:
+        out = subprocess.check_output(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total,power.draw,temperature.gpu",
+                                       "--format=csv,noheader,nounits"], stderr=subprocess.DEVNULL, text=True, timeout=10)
+    except Exception:
+        return {}
+    cols = [[], [], [], [], []]
+    for line in out.strip().splitlines():
+        for col, v in zip(cols, line.split(",")):
+            try:
+                col.append(float(v))
+            except ValueError:
+                pass
+    how = (("gpuUtil", lambda c: sum(c) / len(c)), ("vramUsedMb", sum), ("vramTotalMb", sum), ("powerW", sum), ("tempC", max))
+    return {name: round(f(c), 1) for (name, f), c in zip(how, cols) if c}
+
+
+_cpu_last = None
+
+
+def cpu_percent():
+    """CPU use of the whole computer since the last call (Linux and Windows)."""
+    global _cpu_last
+    try:
+        if platform.system() == "Linux":
+            with open("/proc/stat") as f:
+                t = [int(x) for x in f.readline().split()[1:9]]
+            total, idle = sum(t), t[3] + t[4]
+        elif platform.system() == "Windows":
+            import ctypes
+            idle_, kernel, user = (ctypes.c_ulonglong() for _ in range(3))
+            ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle_), ctypes.byref(kernel), ctypes.byref(user))
+            total, idle = kernel.value + user.value, idle_.value
+        else:
+            return None
+    except Exception:
+        return None
+    last, _cpu_last = _cpu_last, (total, idle)
+    if not last or total <= last[0]:
+        return None
+    return round(max(0.0, 100 * (1 - (idle - last[1]) / (total - last[0]))), 1)
+
+
+def memory_mb():
+    try:
+        with open("/proc/meminfo") as f:
+            m = {k: int(v.split()[0]) / 1024 for k, v in (line.split(":", 1) for line in f)}
+        return {"ramUsedMb": round(m["MemTotal"] - m["MemAvailable"]), "ramTotalMb": round(m["MemTotal"])}
+    except Exception:
+        return {}
+
+
+def engine_models():
+    """Models Ollama holds in memory now, with their sizes."""
+    try:
+        with urllib.request.urlopen(f"{OLLAMA_BASE}/api/ps", timeout=5) as r:
+            return json.loads(r.read()).get("models") or []
+    except Exception:
+        return []
+
+
+def live_sample():
+    s = {**read_gpu(), **memory_mb(), "engineVramMb": sum(m.get("size_vram", 0) for m in engine_models()) >> 20}
+    cpu = cpu_percent()
+    return s if cpu is None else {**s, "cpuPct": cpu}
+
+
+class JobMeter:
+    """Measures the hardware one job uses: GPU time and energy sampled every second, memory from Ollama.
+    Jobs that run side by side share the GPU time and energy equally."""
+
+    def __init__(self):
+        self.t0, self.stop, self.samples = time.time(), threading.Event(), []
+        self.thread = threading.Thread(target=self.watch, daemon=True)
+        self.thread.start()
+
+    def watch(self):
+        while True:
+            part = 1 / max(1, len(state.running))
+            self.samples.append({k: v * part if k in ("gpuUtil", "powerW") else v for k, v in read_gpu().items() if v is not None})
+            if self.stop.wait(1):
+                return
+
+    def finish(self, model, data=None):
+        seconds = time.time() - self.t0
+        self.stop.set()
+        self.thread.join(12)
+        use = {"seconds": round(seconds, 2)}
+        util, watts = ([s[k] for s in self.samples if k in s] for k in ("gpuUtil", "powerW"))
+        if util:
+            use["gpuSeconds"] = round(sum(util) / len(util) / 100 * seconds, 2)
+        if watts:
+            use["energyWh"] = round(sum(watts) / len(watts) * seconds / 3600, 5)
+        for m in engine_models():
+            if m.get("name") in (model, f"{model}:latest"):
+                use["vramMb"], use["ramMb"] = m.get("size_vram", 0) >> 20, max(0, m.get("size", 0) - m.get("size_vram", 0)) >> 20
+        out = (data or {}).get("eval_count") or 0
+        use.update(promptTokens=(data or {}).get("prompt_eval_count") or 0, outputTokens=out)
+        if out and seconds > 0:
+            use["tokensPerSec"] = round(out / seconds, 1)
+        return use
+
+
 # ── Ollama management ─────────────────────────────────────────────────────────
 
 def is_ollama_running(base=None):
@@ -197,7 +401,7 @@ def start_ollama():
         return True
     if not shutil.which("ollama"):
         install_ollama()
-    subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.Popen(["ollama", "serve"], env=dict(os.environ, OLLAMA_NUM_PARALLEL=str(CHATS)), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(30):
         time.sleep(1)
         if is_ollama_running():
@@ -208,7 +412,9 @@ def start_ollama():
 def get_loaded_models():
     try:
         with urllib.request.urlopen(f"{OLLAMA_BASE}/api/tags", timeout=5) as r:
-            return [m["name"] for m in json.loads(r.read()).get("models", [])]
+            # Ollama's cloud models would send the chat to another company's servers: never offered, never run.
+            return [m["name"] for m in json.loads(r.read()).get("models", [])
+                    if not (m.get("remote_host") or m.get("remote_model") or re.search(r"[:-]cloud$", m["name"]))]
     except Exception:
         return []
 
@@ -298,11 +504,21 @@ def job_options(raw):
                     pass
     if "num_predict" in out:
         out["num_predict"] = max(1, min(out["num_predict"], 4096))
+    else:
+        out["num_predict"] = 4096
     return out
 
 
+def with_identity(model, messages):
+    """Tells the model where it really runs; otherwise Qwen says it is on Alibaba Cloud."""
+    own = IDENTITY.replace("{model}", model)
+    if messages and messages[0]["role"] == "system":
+        return [{"role": "system", "content": own + "\n\n" + messages[0]["content"]}] + messages[1:]
+    return [{"role": "system", "content": own}] + messages
+
+
 def run_inference(messages, model, options=None):
-    body = {"model": model, "messages": messages, "stream": False}
+    body = {"model": model, "messages": with_identity(model, messages), "stream": False}
     opts = job_options(options)
     # Respect the operator's CPU allocation (threads Ollama may use for this request).
     cpu_threads = int(state.allocation.get("cpu") or 0)
@@ -321,7 +537,7 @@ def run_inference(messages, model, options=None):
     )
     with urllib.request.urlopen(req, timeout=300) as r:
         data = json.loads(r.read())
-        return data.get("message", {}).get("content", "")
+        return data
 
 
 # ── GPU science in the idle time ──────────────────────────────────────────────
@@ -590,7 +806,7 @@ class Science:
 
     def llm_busy(self):
         """A job is running, or Ollama has a model in GPU memory (also covers chats sent straight to Ollama)."""
-        if state.current_job:
+        if state.running:
             return True
         try:
             with urllib.request.urlopen(f"{OLLAMA_BASE}/api/ps", timeout=5) as r:
@@ -698,7 +914,7 @@ class AgentState:
         self.tokens_served = 0
         self.jobs_completed = 0
         self.jobs_failed = 0
-        self.current_job = None
+        self.running = {}         # jobs being answered now and their model
         self.last_heartbeat = None
         self.log_lines = []
         self.node_id = None
@@ -781,9 +997,8 @@ def build_display():
     jobs.add_column("v", style="white")
     jobs.add_row("Completed", str(state.jobs_completed))
     jobs.add_row("Failed", str(state.jobs_failed))
-    cur = state.current_job
-    if cur:
-        jobs.add_row("Current", f"[yellow]{cur[:16]}…[/yellow]")
+    if state.running:
+        jobs.add_row("Current", f"[yellow]{len(state.running)} of {CHATS}[/yellow]")
     else:
         jobs.add_row("Current", "[dim]idle[/dim]")
     layout["jobs"].update(Panel(jobs, title="[cyan]Jobs[/cyan]", border_style="cyan"))
@@ -823,12 +1038,14 @@ def heartbeat_loop(token, gpu_model, cpu_model, vram_gb, ram_gb, storage_gb=None
         beat = {
             "ollamaUrl": OLLAMA_BASE,
             "models": models,
+            "msgPubKey": MSG_PUB,
             "agentVersion": AGENT_VERSION,
             "gpuModel": gpu_model,
             "cpuModel": cpu_model,
             "vramGb": vram_gb,
             "ramGb": ram_gb,
             "storageGb": storage_gb,
+            "chats": CHATS,
         }
         chosen = read_allocation_file()
         if chosen:
@@ -858,48 +1075,76 @@ def heartbeat_loop(token, gpu_model, cpu_model, vram_gb, ram_gb, storage_gb=None
 
 
 def job_loop(token):
+    ended = threading.Event()
     while True:
         try:
-            data, err = api("GET", "/api/nodes/jobs", token=token)
+            with state.lock:
+                n, model = len(state.running), next(iter(state.running.values()), "")   # they are all the same model
+            if n >= CHATS:
+                ended.wait()
+                ended.clear()
+                continue
+            # While jobs run, the network is told their model and sends no other one.
+            data, err = api("GET", "/api/nodes/jobs" + (f"?running={urllib.parse.quote(model)}" if model else ""), token=token)
             if err:
                 state.log(f"Poll error: {err}", "red")
-                time.sleep(POLL_INTERVAL)
-                continue
-
-            job = data.get("job") if data else None
+            job = data.get("job") if data and not err else None
             if not job:
-                time.sleep(POLL_INTERVAL)
+                ended.wait(POLL_INTERVAL)
+                ended.clear()
                 continue
-
-            job_id = job["id"]
-            messages = job["messages"]
-            model = job.get("model", "llama3.2")
-
-            state.update(current_job=job_id)
-            state.log(f"Job {job_id[:8]}… model={model}", "cyan")
-
-            try:
-                if science:
-                    science.yield_gpu()
-                result = run_inference(messages, model, job.get("options"))
-                tokens = len(result.split()) * 2  # rough estimate
-
-                api("POST", f"/api/nodes/jobs/{job_id}", {"result": result}, token=token)
-                state.update(
-                    jobs_completed=state.jobs_completed + 1,
-                    tokens_served=state.tokens_served + tokens,
-                    earnings_usd=state.earnings_usd + tokens / 100_000,
-                    current_job=None,
-                )
-                state.log(f"Done {job_id[:8]}… +{tokens} tokens", "green")
-            except Exception as e:
-                api("POST", f"/api/nodes/jobs/{job_id}", {"failed": True}, token=token)
-                state.update(jobs_failed=state.jobs_failed + 1, current_job=None)
-                state.log(f"Job {job_id[:8]}… failed: {e}", "red")
-
+            with state.lock:
+                state.running[job["id"]] = job.get("model", "")
+            threading.Thread(target=run_job, args=(token, job, ended), daemon=True).start()
         except Exception as e:
             state.log(f"Worker error: {e}", "red")
             time.sleep(POLL_INTERVAL)
+
+
+def run_job(token, job, ended):
+    job_id, model = job["id"], job.get("model", "")
+    state.log(f"Job {job_id[:8]}… model={model}", "cyan")
+    try:
+        messages, options, reply = read_job(job)
+        if science:
+            science.yield_gpu()
+        meter = JobMeter()
+        data = None
+        try:
+            data = run_inference(messages, model, options)
+        finally:
+            usage = meter.finish(model, data)
+        result = (data.get("message") or {}).get("content", "")
+        tokens = usage["outputTokens"]
+        _, err = api("POST", f"/api/nodes/jobs/{job_id}", {**reply(result), "usage": usage}, token=token)
+        if err:
+            raise RuntimeError(f"answer not accepted: {err}")
+        with state.lock:
+            state.jobs_completed += 1
+            state.tokens_served += tokens
+            state.earnings_usd += tokens / 100_000
+        state.log(f"Done {job_id[:8]}… {tokens} tokens in {usage['seconds']:.1f} s", "green")
+    except Exception as e:
+        api("POST", f"/api/nodes/jobs/{job_id}", {"failed": True}, token=token)
+        with state.lock:
+            state.jobs_failed += 1
+        state.log(f"Job {job_id[:8]}… failed: {e}", "red")
+    finally:
+        with state.lock:
+            state.running.pop(job_id, None)
+        ended.set()
+
+
+def live_loop(token):
+    """Sends what this computer uses now. The network shows it and keeps it in memory only."""
+    said = False
+    cpu_percent()
+    while True:
+        time.sleep(LIVE_INTERVAL)
+        _, err = api("POST", "/api/nodes/live", live_sample(), token=token)
+        if err and not said:
+            state.log(f"Live reading not sent: {err}", "yellow")
+        said = bool(err)
 
 
 def vram_monitor():
@@ -922,6 +1167,8 @@ def main():
     parser.add_argument("--no-install", action="store_true", help="Never install Ollama automatically")
     parser.add_argument("--no-pull", action="store_true", help="Never download models; serve only what Ollama already has")
     parser.add_argument("--allocation-file", default=None, help="JSON file with the allocation to share (re-read every heartbeat)")
+    parser.add_argument("--chats", type=int, default=int(os.environ.get("GHOSTBOY_CHATS") or 1),
+                        help="Chats to answer at once, 1-8. An Ollama that was already running needs OLLAMA_NUM_PARALLEL set to the same number")
     parser.add_argument("--science", metavar="DIR", default=None, help="BOINC data folder: run its GPU science while no LLM work is waiting")
     parser.add_argument("--science-port", type=int, default=31416, help="Control port of that BOINC client")
     parser.add_argument("--science-client", metavar="EXE", default=None, help="Start this BOINC program as the agent's own client in the --science folder")
@@ -932,6 +1179,8 @@ def main():
     HEADLESS = args.headless
     global NO_PULL
     NO_PULL = args.no_pull
+    global CHATS
+    CHATS = min(8, max(1, args.chats))
     ALLOCATION_FILE = args.allocation_file
     if not args.token:
         parser.error("--token is required (or set GHOSTBOY_TOKEN)")
@@ -939,7 +1188,11 @@ def main():
         global API_BASE
         API_BASE = args.api.rstrip("/")
 
-    OLLAMA_BASE = args.ollama_url
+    # Chats only ever run on this computer: the engine has to be on its own loopback address.
+    where = urllib.parse.urlsplit(args.ollama_url)
+    if where.scheme != "http" or where.hostname not in ("127.0.0.1", "localhost", "::1"):
+        parser.error("--ollama-url must be on this computer (http://127.0.0.1:PORT)")
+    OLLAMA_BASE = args.ollama_url.rstrip("/")
 
     if not HEADLESS:
         console.print(Panel(
@@ -994,6 +1247,7 @@ def main():
     # Start background threads
     threading.Thread(target=heartbeat_loop, args=(args.token, gpu_model, cpu_model, vram_gb, ram_gb, storage_gb), daemon=True).start()
     threading.Thread(target=job_loop, args=(args.token,), daemon=True).start()
+    threading.Thread(target=live_loop, args=(args.token,), daemon=True).start()
     threading.Thread(target=vram_monitor, daemon=True).start()
     if args.science:
         global science

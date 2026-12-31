@@ -29,6 +29,7 @@ type Config struct {
 	Port        int         `json:"port"`
 	ModelsDir   string      `json:"modelsDir,omitempty"` // where shared models are kept
 	GPUShare    int         `json:"gpuShare"`            // percent of the time shared work may use the GPU
+	Chats       int         `json:"chats,omitempty"`     // chats answered at once; 0 = as many as the GPU memory has room for
 	Science     bool        `json:"science"`             // GooseCoin science while no LLM job needs the GPU
 	Node        NodeConfig  `json:"node"`                // the 7 hardware chains
 	HwSeen      *HwSeen     `json:"hwSeen,omitempty"`    // hardware when the operator last chose what to share

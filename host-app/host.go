@@ -31,32 +31,34 @@ type Host struct {
 	nodeInfo json.RawMessage
 	openSrv  *http.Server
 	used     Usage
+	msgKey   *MsgKey  // chats are encrypted to it; new at every start, never saved
 	noGPU    sync.Map // models that went over the GPU memory share
 	closing  chan struct{}
 
-	mu         sync.Mutex
-	hw         Hardware
-	sharing    bool
-	status     string // stopped | starting | sharing | error
-	lastError  string
-	nodeID     string
-	lastBeat   time.Time
-	assigned   Allocation
-	recommend  []string
-	upgrades   []string
-	hwGrew     string // what grew since the operator last chose what to share; empty if nothing
-	models     []OllamaModel
-	ollamaUp   bool
-	ollamaVer  string
-	currentJob string
-	pulls      map[string]*PullState
-	jobs       []JobRecord // newest last, at most 300 in memory
-	logs       []LogLine
-	me         json.RawMessage
-	meAt       time.Time
-	meErr      string
-	stop       chan struct{}
-	wg         sync.WaitGroup
+	mu        sync.Mutex
+	hw        Hardware
+	sharing   bool
+	status    string // stopped | starting | sharing | error
+	lastError string
+	nodeID    string
+	lastBeat  time.Time
+	assigned  Allocation
+	recommend []string
+	upgrades  []string
+	hwGrew    string // what grew since the operator last chose what to share; empty if nothing
+	models    []OllamaModel
+	ollamaUp  bool
+	ollamaVer string
+	running   map[string]string // jobs being answered now and their model
+	slots     int               // how many the engine was started for
+	pulls     map[string]*PullState
+	jobs      []JobRecord // newest last, at most 300 in memory
+	logs      []LogLine
+	me        json.RawMessage
+	meAt      time.Time
+	meErr     string
+	stop      chan struct{}
+	wg        sync.WaitGroup
 }
 
 // Usage is what the app and everything it runs use now, next to the limits.
@@ -97,8 +99,8 @@ type LogLine struct {
 }
 
 func NewHost(cfg *Config) *Host {
-	h := &Host{cfg: cfg, ollama: NewOllama(fmt.Sprintf("http://127.0.0.1:%d", enginePort)), power: &PowerMeter{}, status: "stopped", pulls: map[string]*PullState{},
-		group: NewGroup(), throttle: &Throttle{}, upload: uploads, closing: make(chan struct{}), nodeKey: randomKey()}
+	h := &Host{cfg: cfg, ollama: NewOllama(fmt.Sprintf("http://127.0.0.1:%d", enginePort)), power: &PowerMeter{}, status: "stopped", pulls: map[string]*PullState{}, running: map[string]string{}, slots: 1,
+		group: NewGroup(), throttle: &Throttle{}, upload: uploads, closing: make(chan struct{}), nodeKey: randomKey(), msgKey: newMsgKey()}
 	h.science = &Science{h: h}
 	h.loadJobs()
 	return h
@@ -190,7 +192,7 @@ func (h *Host) modelNames() []string {
 	defer h.mu.Unlock()
 	out := make([]string, 0, len(h.models))
 	for _, m := range h.models {
-		if fits(m.Size, a) {
+		if !m.isCloud() && fits(m.Size, a) {
 			out = append(out, m.Name)
 		}
 	}
@@ -240,7 +242,8 @@ func (h *Host) Start() error {
 			return
 		}
 		h.logf("ok", "Sharing started")
-		h.wg.Add(2)
+		h.wg.Add(3)
+		go h.liveLoop()
 		go h.heartbeatLoop()
 		go h.jobLoop()
 	}()
@@ -320,9 +323,9 @@ func (h *Host) beat() {
 	h.mu.Unlock()
 	alloc := h.allocation()
 	b := Beat{
-		OllamaURL: h.ollama.Base, Models: h.modelNames(), AgentVersion: appVersion,
+		OllamaURL: h.ollama.Base, Models: h.modelNames(), AgentVersion: appVersion, MsgPubKey: h.msgKey.Pub(),
 		GPUModel: hw.GPU, CPUModel: hw.CPU, VRAMGB: hw.VRAMGB, RAMGB: hw.RAMGB, StorageGB: hw.DiskFreeGB,
-		Allocation: &alloc, HoursPerDay: h.cfg.HoursPerDay,
+		Allocation: &alloc, HoursPerDay: h.cfg.HoursPerDay, Chats: max(1, h.slotCount()),
 	}
 	r, err := h.oracle().Heartbeat(b)
 	h.mu.Lock()
@@ -366,40 +369,69 @@ func short(s string) string {
 
 func (h *Host) jobLoop() {
 	defer h.wg.Done()
+	ended := make(chan struct{}, 1)
 	for {
 		select {
 		case <-h.stop:
 			return
 		default:
 		}
-		job, err := h.oracle().NextJob()
-		if err != nil {
-			h.logf("warn", "Job poll: %v", err)
+		h.fitSlots()
+		h.mu.Lock()
+		n, slots, model := len(h.running), h.slots, ""
+		for _, m := range h.running {
+			model = m // they are all the same
 		}
-		if job == nil {
-			select {
-			case <-h.stop:
-				return
-			case <-time.After(5 * time.Second):
+		h.mu.Unlock()
+		wait := 5 * time.Second
+		if n < slots {
+			job, err := h.oracle().NextJob(model)
+			if err != nil {
+				h.logf("warn", "Job poll: %v", err)
 			}
-			continue
+			if job != nil {
+				h.mu.Lock()
+				h.running[job.ID] = job.Model
+				h.mu.Unlock()
+				h.wg.Add(1)
+				go func() {
+					defer h.wg.Done()
+					h.runJob(job)
+					h.mu.Lock()
+					delete(h.running, job.ID)
+					h.mu.Unlock()
+					select {
+					case ended <- struct{}{}:
+					default:
+					}
+				}()
+				continue
+			}
+		} else {
+			wait = time.Hour // until one ends
 		}
-		h.runJob(job)
+		select {
+		case <-h.stop:
+			return
+		case <-ended:
+		case <-time.After(wait):
+		}
 	}
 }
 
 func (h *Host) runJob(job *Job) {
-	h.mu.Lock()
-	h.currentJob = job.ID
-	h.mu.Unlock()
-	defer func() {
-		h.mu.Lock()
-		h.currentJob = ""
-		h.mu.Unlock()
-	}()
 	alloc := h.allocation()
 	h.logf("info", "Job %s: %s", short(job.ID), job.Model)
 	t0 := time.Now()
+	req, err := h.readJob(job)
+	if err != nil {
+		h.logf("warn", "Job %s refused: %v", short(job.ID), err)
+		if e := h.oracle().Fail(job.ID); e != nil {
+			h.logf("warn", "Could not report refused job: %v", e)
+		}
+		h.recordJob(JobRecord{ID: job.ID, At: t0, Model: job.Model, Error: "refused: " + err.Error()})
+		return
+	}
 	if _, over := h.noGPU.Load(job.Model); over {
 		alloc.VRAM = 0
 	}
@@ -412,22 +444,32 @@ func (h *Host) runJob(job *Job) {
 		}
 	}
 	t0 = time.Now()
-	res, err := h.ollama.Chat(job.Model, job.Messages, jobOptions(job.Options, alloc))
+	gpu := watchGPU(h.runningJobs)
+	res, err := h.ollama.Chat(job.Model, req.Messages, jobOptions(req.Options, alloc))
 	t1 := time.Now()
+	use := gpu.Stop()
 	rec := JobRecord{ID: job.ID, At: t0, Model: job.Model, Seconds: t1.Sub(t0).Seconds()}
 	if w, ok := h.power.Average(t0, t1); ok {
-		rec.GpuJ = w * rec.Seconds
-		rec.WallJ = WallJoules(rec.GpuJ, t1.Sub(t0))
+		rec.GpuJ = w * rec.Seconds * use.share
+		rec.WallJ = WallJoules(rec.GpuJ, time.Duration(float64(t1.Sub(t0))*use.share))
 	}
 	if err != nil {
 		rec.Error = err.Error()
-		if e := h.oracle().Submit(job.ID, "", true); e != nil {
+		if e := h.oracle().Fail(job.ID); e != nil {
 			h.logf("warn", "Could not report failed job: %v", e)
 		}
 		h.logf("error", "Job %s failed: %v", short(job.ID), err)
 	} else {
 		rec.OK, rec.PromptTokens, rec.OutputTokens = true, res.PromptTokens, res.OutputTokens
-		if e := h.oracle().Submit(job.ID, res.Content, false); e != nil {
+		text, sealed := res.Content, job.Sealed != ""
+		var e error
+		if sealed {
+			text, e = h.msgKey.seal(job.ClientPub, SealedReply{1, "res", req.Rid, job.Model, res.Content})
+		}
+		if e == nil {
+			e = h.oracle().Submit(job.ID, text, sealed, h.jobUsage(job.Model, rec, use.seconds))
+		}
+		if e != nil {
 			rec.OK, rec.Error = false, "result not accepted: "+e.Error()
 			h.logf("error", "Job %s result not accepted: %v", short(job.ID), e)
 		} else {
@@ -435,6 +477,39 @@ func (h *Host) runJob(job *Job) {
 		}
 	}
 	h.recordJob(rec)
+}
+
+// readJob opens an encrypted job, or a model check of the network, and checks what it asks for.
+func (h *Host) readJob(job *Job) (*chatRequest, error) {
+	known := false
+	for _, m := range h.modelNames() {
+		known = known || m == job.Model || m == job.Model+":latest"
+	}
+	if !known {
+		return nil, fmt.Errorf("this computer does not share the model")
+	}
+	if job.Sealed != "" {
+		return h.msgKey.openRequest(job.ClientPub, job.Sealed, job.Model)
+	}
+	turns, err := cleanTurns(job.Messages)
+	return &chatRequest{Messages: turns, Options: job.Options}, err
+}
+
+func (h *Host) jobUsage(model string, r JobRecord, gpuSeconds *float64) JobUsage {
+	u := JobUsage{Seconds: r.Seconds, GPUSeconds: gpuSeconds, PromptTokens: r.PromptTokens, OutputTokens: r.OutputTokens}
+	for _, m := range h.ollama.Loaded() {
+		if m.Name == model || m.Name == model+":latest" {
+			u.VRAMMB, u.RAMMB = float64(m.SizeVRAM>>20), float64(max(0, m.Size-m.SizeVRAM)>>20)
+		}
+	}
+	if r.WallJ > 0 {
+		wh := r.WallJ / 3600
+		u.EnergyWh = &wh
+	}
+	if r.Seconds > 0 {
+		u.TokensPerSec = float64(r.OutputTokens) / r.Seconds
+	}
+	return u
 }
 
 func jobsPath() string { return filepath.Join(configDir(), "jobs.jsonl") }
@@ -599,7 +674,7 @@ func (h *Host) pull(model string, st *PullState) error {
 func (h *Host) busy() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.currentJob != ""
+	return len(h.running) > 0
 }
 
 // limitGPUTime holds back the programs that use the GPU: the engine's model runners and science tasks.

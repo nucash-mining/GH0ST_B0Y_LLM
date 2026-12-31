@@ -6,7 +6,7 @@
  * with a key derived from your wallet signature; this server only ever stores ciphertext.
  *
  *   node gh0st-vault.mjs                       # http://127.0.0.1:7377, files in ~/.gh0st/vault
- *   node gh0st-vault.mjs --port 7377 --dir ~/.gh0st/vault --origin https://ghostboy.wattxchange.app
+ *   node gh0st-vault.mjs --port 7377 --dir ~/.gh0st/vault --origin https://llm.wattxchange.app
  *   node gh0st-vault.mjs --host 0.0.0.0        # VPS: put it behind HTTPS (e.g. Cloudflare Tunnel)
  *
  * On first run it prints an access token (also saved to <dir>/../vault-token).
@@ -25,7 +25,7 @@ const args = Object.fromEntries(
 const PORT = Number(args.port ?? process.env.GH0ST_VAULT_PORT ?? 7377);
 const HOST = args.host ?? process.env.GH0ST_VAULT_HOST ?? '127.0.0.1';
 const DIR = resolve((args.dir ?? process.env.GH0ST_VAULT_DIR ?? join(homedir(), '.gh0st', 'vault')).replace(/^~/, homedir()));
-const ORIGINS = (args.origin ?? process.env.GH0ST_VAULT_ORIGIN ?? 'https://ghostboy.wattxchange.app,http://localhost:3000')
+const ORIGINS = (args.origin ?? process.env.GH0ST_VAULT_ORIGIN ?? 'https://llm.wattxchange.app,https://ghostboy.wattxchange.app,http://localhost:3000')
   .split(',').map(s => s.trim().replace(/\/$/, '')).filter(Boolean);
 const MAX_BYTES = 8 * 1024 * 1024;
 const TOKEN_FILE = join(dirname(DIR), 'vault-token');

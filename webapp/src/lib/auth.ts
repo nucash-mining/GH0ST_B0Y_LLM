@@ -2,11 +2,15 @@ import { NextAuthOptions } from 'next-auth';
 import { PrismaAdapter } from '@auth/prisma-adapter';
 import CredentialsProvider from 'next-auth/providers/credentials';
 import { prisma } from './prisma';
+import { shared } from './guard';
 
 export type AuthUser = { id: string; name: string | null; email: string | null; walletAddress?: string };
 
 /** Sign-in messages older than this are rejected (replay protection). */
 const MAX_MESSAGE_AGE_MS = 10 * 60 * 1000;
+
+const allowedSites = () => [process.env.NEXTAUTH_URL, process.env.FRONTEND_URL, ...(process.env.CORS_ORIGINS ?? '').split(',')]
+  .map(o => o?.trim().replace(/\/$/, '')).filter(Boolean) as string[];
 
 export async function authorizeWallet(
   credentials?: { walletAddress?: string; signature?: string; message?: string },
@@ -20,6 +24,15 @@ export async function authorizeWallet(
   if (!addrLine || addrLine[1].toLowerCase() !== credentials.walletAddress.toLowerCase()) return null;
   if (!tsLine || Math.abs(Date.now() - Number(tsLine[1])) > MAX_MESSAGE_AGE_MS) return null;
 
+  // Signed for another site? A phishing page can relay a signature, but not with our address in it.
+  const site = msg.match(/^Site:\s*(\S+)$/m)?.[1];
+  if (site && !allowedSites().includes(site)) return null;
+  // Each signature signs in once.
+  const used = shared('usedSignatures', () => new Map<string, number>());
+  for (const [k, at] of used) if (Date.now() - at > 2 * MAX_MESSAGE_AGE_MS) used.delete(k);
+  const sigId = msg.trim();
+  if (used.has(sigId)) return null;
+
   const { verifyMessage } = await import('viem');
   try {
     const valid = await verifyMessage({
@@ -28,6 +41,8 @@ export async function authorizeWallet(
       signature: credentials.signature as `0x${string}`,
     });
     if (!valid) return null;
+    if (used.has(sigId)) return null;
+    used.set(sigId, Date.now());
   } catch {
     return null;
   }

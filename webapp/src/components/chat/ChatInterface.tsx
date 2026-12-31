@@ -1,11 +1,11 @@
 'use client';
+import { localIdentity } from '@/lib/identity';
 import { apiFetch } from '@/lib/api';
 import { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
 import { useSession } from '@/lib/client-session';
 import { useVault } from '@/lib/vault-context';
-import { Send, Square, Trash2, Lock, Unlock, Brain, Server } from 'lucide-react';
-import ReactMarkdown from 'react-markdown';
+import { Send, Square, Plus, Lock, Unlock, Brain, Server, ShieldCheck, PanelLeft } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { formatTokens } from '@/lib/utils';
 import { modelPrice, CREDITS_PER_USD, PLANS } from '@/lib/billing';
@@ -15,11 +15,23 @@ import type { NetworkModels } from '@/lib/model-availability';
 import { detectLocalHardware, loadLocalEngine, planLocal, type LocalEngine, type LocalPlan } from '@/lib/local-llm';
 import type { ChatMessage } from '@/types';
 import type { ChatRecord } from '@/lib/vault';
+import { askNetwork } from '@/lib/chat-client';
+import { archiveExchange, restoreChats, type ArchivedChat } from '@/lib/chain-archive';
+import { MAX_REQUEST_CHARS } from '@/lib/wattx-seal';
+import { ChainSelect } from '@/components/account/ChainAccount';
+import { SafeMarkdown } from './SafeMarkdown';
 
-const POLL_MS = 2000;
-const POLL_TIMEOUT_MS = 5 * 60 * 1000; // 5 min
+const MAX_INPUT = 32_000;
+const STATUS_MARK: Record<string, string> = { ready: '●', available: '◐', unavailable: '○' };
 
-const STATUS_MARK: Record<string, string> = { ready: '●', available: '◐', cluster: '◍', unavailable: '○' };
+/** Where a finished chat is kept. Nothing is kept without an unlocked vault: it holds the key. */
+type History = 'chains' | 'device' | 'off';
+const HISTORY_KEY = 'ghostboy.history';
+const HISTORY: Record<History, string> = {
+  chains: 'History: on the 7 chains',
+  device: 'History: this device',
+  off: 'History: off',
+};
 
 function short(addr: string | null) {
   return addr ? `${addr.slice(0, 6)}…${addr.slice(-4)}` : 'your wallet';
@@ -43,9 +55,11 @@ export function ChatInterface() {
   const localRef = useRef<LocalEngine | null>(null);
   const [ownNodeOnly, setOwnNodeOnly] = useState(false);
   const [notice, setNotice] = useState('');
+  const [history, setHistory] = useState<History>('chains');
+  const [saved, setSaved] = useState<ArchivedChat[] | null>(null);
+  const [sidebar, setSidebar] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const messagesRef = useRef<ChatMessage[]>([]);
   messagesRef.current = messages;
 
@@ -82,7 +96,53 @@ export function ChatInterface() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
-  useEffect(() => () => { if (pollRef.current) clearInterval(pollRef.current); }, []);
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  useEffect(() => {
+    try {
+      const h = localStorage.getItem(HISTORY_KEY);
+      if (h && h in HISTORY) setHistory(h as History);
+    } catch { /* storage blocked */ }
+  }, []);
+  function chooseHistory(h: History) {
+    setHistory(h);
+    try { localStorage.setItem(HISTORY_KEY, h); } catch { /* storage blocked */ }
+  }
+
+  // Read the wallet's own chats back from the chains once the vault is open.
+  useEffect(() => {
+    if (!vault) { setSaved(null); return; }
+    let alive = true;
+    restoreChats(vault.archiveRoot).then(c => { if (alive) setSaved(c); })
+      .catch(e => { if (alive) { setSaved([]); setNotice(`Your history could not be read: ${e instanceof Error ? e.message : 'unknown error'}`); } });
+    return () => { alive = false; };
+  }, [vault]);
+
+  function openSaved(c: ArchivedChat) {
+    if (streaming) return;
+    setChatId(c.id);
+    setChatCreated(c.turns[0]?.ts ?? c.updated);
+    setMessages(c.turns.map(t => ({ id: crypto.randomUUID(), role: t.role, content: t.content, timestamp: new Date(t.ts) })));
+    setSidebar(false);
+  }
+
+  /** Write the last question and answer to the 7 chains, encrypted for this wallet only. */
+  async function archive(question: string, answer: string, usedModel: string) {
+    if (!vault || history !== 'chains' || !answer) return;
+    const ts = new Date().toISOString();
+    const id = chatId;
+    const turns = [{ role: 'user' as const, content: question }, { role: 'assistant' as const, content: answer }];
+    try {
+      await archiveExchange(vault.archiveRoot, { v: 1, chat: id, model: usedModel, ts, turns });
+      setSaved(prev => {
+        const old = prev?.find(c => c.id === id);
+        const next: ArchivedChat = { id, model: usedModel, updated: ts, title: old?.title ?? question.slice(0, 60), turns: [...(old?.turns ?? []), ...turns.map(t => ({ ...t, ts }))] };
+        return [next, ...(prev ?? []).filter(c => c.id !== id)];
+      });
+    } catch (e) {
+      setNotice(`This message was answered but not saved to your history: ${e instanceof Error ? e.message : 'unknown error'}`);
+    }
+  }
 
   // Open a saved chat from the vault: /chat?chat=<id>
   useEffect(() => {
@@ -105,7 +165,7 @@ export function ChatInterface() {
 
   /** Persist the conversation + a usage line to the encrypted vault (if unlocked). */
   async function persist(usage?: ChatMessage['usage']) {
-    if (!vault) return;
+    if (!vault || history !== 'device') return;
     // let React flush the final assistant update first
     await new Promise(r => setTimeout(r, 0));
     const msgs = messagesRef.current.filter(m => !m.queued && m.content);
@@ -132,44 +192,9 @@ export function ChatInterface() {
     }
   }
 
-  async function pollForResult(jobId: string, assistantId: string) {
-    const deadline = Date.now() + POLL_TIMEOUT_MS;
-    let dots = 0;
-
-    pollRef.current = setInterval(async () => {
-      if (Date.now() > deadline) {
-        clearInterval(pollRef.current!);
-        pollRef.current = null;
-        updateAssistant(assistantId, { content: 'Request timed out — no node picked it up in time. Try again when more nodes are online.', queued: false });
-        setStreaming(false);
-        return;
-      }
-
-      dots = (dots + 1) % 4;
-      updateAssistant(assistantId, {
-        content: `Waiting for ${ownNodeOnly ? 'your node' : 'a network node'}${''.padEnd(dots, '.')}`,
-        queued: true,
-      });
-
-      try {
-        const res = await apiFetch(`/api/chat/poll?jobId=${jobId}`);
-        const data = await res.json();
-
-        if (data.status === 'completed' || data.status === 'failed') {
-          clearInterval(pollRef.current!);
-          pollRef.current = null;
-          updateAssistant(assistantId, data.status === 'completed'
-            ? { content: data.result ?? '', tokensUsed: data.tokensUsed ?? 0, queued: false }
-            : { content: 'Node returned an error processing your request.', queued: false });
-          setStreaming(false);
-          if (data.status === 'completed') persist();
-        }
-      } catch { /* ignore poll errors, keep trying */ }
-    }, POLL_MS);
-  }
-
   async function sendMessage() {
     if (!input.trim() || streaming) return;
+    const question = input.trim();
     setNotice('');
 
     // Network chat spends this wallet's plan: the signed-in wallet must be the one connected.
@@ -183,9 +208,12 @@ export function ChatInterface() {
       return;
     }
 
-    const userMsg: ChatMessage = { id: crypto.randomUUID(), role: 'user', content: input.trim(), timestamp: new Date() };
+    const userMsg: ChatMessage = { id: crypto.randomUUID(), role: 'user', content: question, timestamp: new Date() };
     const assistantMsg: ChatMessage = { id: crypto.randomUUID(), role: 'assistant', content: '', timestamp: new Date() };
-    const history = [...messagesRef.current, userMsg].map(m => ({ role: m.role, content: m.content }));
+    // Failed answers are not part of the conversation. The oldest turns go first when it gets too long.
+    const turns = [...messagesRef.current.filter(m => !m.error && m.content), userMsg]
+      .filter((m): m is ChatMessage & { role: 'user' | 'assistant' } => m.role !== 'system').map(m => ({ role: m.role, content: m.content }));
+    for (let size = turns.reduce((n, m) => n + m.content.length, 0); (size > MAX_REQUEST_CHARS * 0.75 || turns.length > 150) && turns.length > 1;) size -= turns.shift()!.content.length;
     setMessages(prev => [...prev, userMsg, assistantMsg]);
     setInput('');
     setStreaming(true);
@@ -206,8 +234,8 @@ export function ChatInterface() {
           setLocalProgress('');
         }
         const msgs = [
-          ...(memory ? [{ role: 'system' as const, content: `GH0ST.MD — the user's persistent instructions and memory:\n\n${memory}` }] : []),
-          ...history,
+          { role: 'system' as const, content: localIdentity(localPlan.label) + (memory ? `\n\nGH0ST.MD — the user's persistent instructions and memory:\n\n${memory}` : '') },
+          ...turns,
         ];
         let text = '';
         await localRef.current.chat(msgs, t => { text += t; updateAssistant(assistantMsg.id, { content: text }); }, abort.signal);
@@ -215,65 +243,26 @@ export function ChatInterface() {
         const usage = { inputTokens, outputTokens: Math.ceil(text.length / 4), credits: 0, costUsd: 0, paidBy: 'local' };
         updateAssistant(assistantMsg.id, { usage, servedBy: `this device · ${localPlan.label}` });
         await persist(usage);
+        await archive(question, text, `local:${localPlan.modelId}`);
         return;
       }
 
-      const res = await apiFetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: history, model, memory, private: privateMode, ownNodeOnly }),
-        signal: abort.signal,
+      updateAssistant(assistantMsg.id, { content: 'Finding a free computer', queued: true });
+      const answer = await askNetwork({
+        messages: turns, model, memory: memory?.slice(0, 32_000), own: ownNodeOnly, private: privateMode, signal: abort.signal,
+        onHost: h => updateAssistant(assistantMsg.id, { content: `Encrypted to ${h.name}, running ${h.model}`, queued: true }),
       });
-
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || `Request failed (${res.status})`);
-      }
-
-      const contentType = res.headers.get('content-type') ?? '';
-      if (contentType.includes('application/json')) {
-        const data = await res.json();
-        if (data.queued && data.jobId) {
-          updateAssistant(assistantMsg.id, { content: 'Waiting for a network node...', queued: true });
-          await pollForResult(data.jobId, assistantMsg.id);
-          return;
-        }
-        throw new Error(data.error || 'Unexpected response');
-      }
-
-      const reader = res.body!.getReader();
-      const decoder = new TextDecoder();
-      let buf = '';
-      let text = '';
-      let usage: ChatMessage['usage'];
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const lines = buf.split('\n\n');
-        buf = lines.pop() ?? '';
-
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          const data = JSON.parse(line.slice(6));
-          if (data.token) {
-            text += data.token;
-            updateAssistant(assistantMsg.id, { content: text });
-          }
-          if (data.done) {
-            usage = data.usage;
-            updateAssistant(assistantMsg.id, { tokensUsed: data.tokensUsed, usage: data.usage, servedBy: data.model });
-          }
-          if (data.error) throw new Error(data.error);
-        }
-      }
-      await persist(usage);
+      updateAssistant(assistantMsg.id, {
+        content: answer.content, queued: false, tokensUsed: answer.tokensUsed, usage: answer.usage,
+        servedBy: `${answer.model} on ${answer.host.name}`, hostKey: answer.host.fingerprint, hardware: answer.hardware ?? undefined,
+      });
+      await persist(answer.usage);
+      void archive(question, answer.content, answer.model);
     } catch (err) {
-      if ((err as Error).name === 'AbortError') return;
-      updateAssistant(assistantMsg.id, { content: `Error: ${err instanceof Error ? err.message : 'Unknown error'}`, queued: false });
+      if ((err as Error).name === 'AbortError') { updateAssistant(assistantMsg.id, { content: 'Stopped', queued: false, error: true }); return; }
+      updateAssistant(assistantMsg.id, { content: err instanceof Error ? err.message : 'Something went wrong', queued: false, error: true });
     } finally {
-      if (!pollRef.current) setStreaming(false);
+      setStreaming(false);
       abortRef.current = null;
     }
   }
@@ -285,7 +274,17 @@ export function ChatInterface() {
     setNotice('Saved to GH0ST.MD');
   }
 
+  /** Text only: a dropped or pasted file is refused, never read. */
+  function refuseFiles(e: React.DragEvent | React.ClipboardEvent) {
+    const data = 'dataTransfer' in e ? e.dataTransfer : e.clipboardData;
+    if (!data?.types.includes('Files')) return;
+    e.preventDefault();
+    setNotice('This chat takes text only. Files can\'t be sent.');
+  }
+
   function newChat() {
+    if (streaming) return;
+    setSidebar(false);
     setMessages([]);
     setChatId(crypto.randomUUID());
     setChatCreated(new Date().toISOString());
@@ -293,14 +292,36 @@ export function ChatInterface() {
   }
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-1 min-h-0" onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }} onDrop={refuseFiles}>
+      <aside className={`${sidebar ? 'flex absolute inset-y-16 left-0 z-40' : 'hidden'} md:static md:flex w-64 shrink-0 flex-col border-r border-ghost-border bg-ghost-darker font-mono`}>
+        <div className="p-3"><Button size="sm" variant="secondary" className="w-full justify-center" onClick={newChat} disabled={streaming}><Plus size={14} /> New chat</Button></div>
+        <nav aria-label="Your chats" className="flex-1 overflow-y-auto px-2 space-y-0.5 text-xs">
+          {!vault ? <p className="px-2 text-ghost-text/70 leading-relaxed">Unlock your vault to see your chats. They are read from the 7 chains and decrypted here.</p>
+            : saved === null ? <p className="px-2 text-ghost-text/70">Reading your chats from the chains…</p>
+            : !saved.length ? <p className="px-2 text-ghost-text/70">No saved chats yet.</p>
+            : saved.map(c => (
+              <button key={c.id} onClick={() => openSaved(c)} title={new Date(c.updated).toLocaleString()}
+                className={`block w-full truncate rounded-lg px-2 py-2 text-left ${c.id === chatId ? 'bg-ghost-cyan/10 text-ghost-cyan' : 'text-ghost-text hover:bg-ghost-card'}`}>{c.title}</button>
+            ))}
+        </nav>
+        <div className="border-t border-ghost-border p-3 space-y-2 text-[11px] text-ghost-text/70">
+          <select aria-label="Chat history" value={history} onChange={e => chooseHistory(e.target.value as History)}
+            className="w-full bg-ghost-card border border-ghost-border text-ghost-text rounded px-2 py-1.5 outline-none focus:border-ghost-cyan">
+            {(Object.keys(HISTORY) as History[]).map(h => <option key={h} value={h}>{HISTORY[h]}</option>)}
+          </select>
+          {history === 'chains' && <p>Encrypted for your wallet only. Blocks are permanent, so saved chats can&apos;t be deleted.</p>}
+        </div>
+      </aside>
+    <div className="flex flex-col flex-1 min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-ghost-border bg-ghost-darker">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 min-w-0 max-w-full">
+          <button onClick={() => setSidebar(v => !v)} aria-label="Your chats" aria-expanded={sidebar} className="md:hidden text-ghost-text/70 hover:text-ghost-cyan"><PanelLeft size={16} /></button>
+          <ChainSelect compact />
           <select value={model} onChange={e => setModel(e.target.value)} aria-label="Model"
-            className="bg-ghost-card border border-ghost-border text-ghost-text text-xs font-mono rounded px-2 py-1 focus:border-ghost-cyan outline-none max-w-[14rem]">
+            className="bg-ghost-card border border-ghost-border text-ghost-text text-xs font-mono rounded px-2 py-1 focus:border-ghost-cyan outline-none min-w-0 max-w-[14rem]">
             <option value="auto">Auto · {network?.auto ?? 'best available'}</option>
             <option value="local">This device · free &amp; private</option>
-            <optgroup label="Network models (● loaded ◐ fits a node ◍ pooled ○ offline)">
+            <optgroup label="Network models (● ready ◐ fits a computer ○ offline)">
               {(network?.models ?? []).slice().sort((a, b) => b.quality - a.quality).map(m => (
                 <option key={m.id} value={m.id} disabled={m.status === 'unavailable'}>
                   {STATUS_MARK[m.status]} {m.label}{m.bestTokensPerSec ? ` · ~${m.bestTokensPerSec} tok/s` : ''}
@@ -341,9 +362,6 @@ export function ChatInterface() {
             )}
             {balance !== null && `${formatTokens(balance)} credits`}
           </span>
-          <button onClick={newChat} className="text-ghost-muted hover:text-ghost-red transition-colors" title="New chat">
-            <Trash2 size={14} />
-          </button>
         </div>
       </div>
 
@@ -371,12 +389,13 @@ export function ChatInterface() {
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         {messages.length === 0 && (
           <div className="flex flex-col items-center justify-center h-full gap-3 text-ghost-muted text-center">
-            <span className="text-5xl animate-float">👻</span>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={`${process.env.NEXT_PUBLIC_BASE_PATH ?? ''}/ghost-icon.png`} alt="" width={72} height={72} className="animate-float" />
             <p className="font-mono text-sm">Ask the Oracle anything...</p>
             <p className="font-mono text-[11px] max-w-md">
               {vault
-                ? 'Your GH0ST.MD is sent as context with each message, and this chat is saved encrypted to your vault.'
-                : 'Unlock your vault to use GH0ST.MD memory and keep an encrypted copy of your chats only your wallet can read.'}
+                ? 'Each message is encrypted in your browser to the computer that answers it. Your GH0ST.MD goes with it.'
+                : 'Each message is encrypted in your browser to the computer that answers it. Unlock your vault to keep a history only your wallet can read.'}
             </p>
           </div>
         )}
@@ -391,9 +410,7 @@ export function ChatInterface() {
                 msg.queued ? (
                   <p className="text-ghost-muted animate-pulse">{msg.content}</p>
                 ) : (
-                  <ReactMarkdown className="prose prose-invert prose-sm max-w-none prose-pre:bg-ghost-darker">
-                    {msg.content || '▋'}
-                  </ReactMarkdown>
+                  msg.error ? <p role="alert" className="text-ghost-red">{msg.content}</p> : <SafeMarkdown text={msg.content || '▋'} />
                 )
               ) : (
                 <p className="whitespace-pre-wrap">{msg.content}</p>
@@ -407,11 +424,13 @@ export function ChatInterface() {
                     {msg.usage.inputTokens.toLocaleString()} in · {msg.usage.outputTokens.toLocaleString()} out ·{' '}
                     {formatTokens(msg.usage.credits)} credits (${(msg.usage.credits / CREDITS_PER_USD).toFixed(4)})
                     {msg.usage.paidBy === 'subscription' && ' · plan'}
+                    {msg.hardware && <> · {msg.hardware.seconds.toFixed(1)} s{msg.hardware.vramMb ? `, ${(msg.hardware.vramMb / 1024).toFixed(1)} GB GPU memory` : ''}{msg.hardware.energyWh ? `, ${msg.hardware.energyWh.toFixed(3)} Wh` : ''}</>}
+                    {msg.hostKey && <span title={`Encrypted to the host key ${msg.hostKey}`}> <ShieldCheck size={11} className="inline text-ghost-green" aria-label="Encrypted" /></span>}
                   </p>
                 ) : msg.tokensUsed ? (
                   <p className="text-[11px] text-ghost-muted">{formatTokens(msg.tokensUsed)} tokens</p>
                 ) : <span />}
-                {msg.content && !msg.queued && (
+                {msg.content && !msg.queued && !msg.error && (
                   <button onClick={() => rememberMessage(msg.content)} title="Remember in GH0ST.MD"
                     className="text-ghost-muted hover:text-ghost-purple shrink-0"><Brain size={12} /></button>
                 )}
@@ -427,21 +446,25 @@ export function ChatInterface() {
           <textarea
             value={input}
             onChange={e => setInput(e.target.value)}
+            onPaste={refuseFiles}
+            maxLength={MAX_INPUT}
+            aria-label="Message"
             onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } }}
-            placeholder="Message the Oracle... (Enter to send, Shift+Enter for newline)"
+            placeholder="Message the Oracle (text only)"
             rows={1}
             className="flex-1 bg-ghost-card border border-ghost-border rounded-lg px-4 py-2.5 text-sm font-mono text-ghost-text placeholder:text-ghost-muted focus:border-ghost-cyan outline-none resize-none"
             style={{ minHeight: '44px', maxHeight: '120px' }}
           />
           {streaming ? (
-            <Button variant="danger" size="sm" onClick={() => { abortRef.current?.abort(); if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; } setStreaming(false); }}>
+            <Button variant="danger" size="sm" onClick={() => { abortRef.current?.abort(); }} aria-label="Stop">
               <Square size={14} />
             </Button>
           ) : (
-            <Button size="sm" onClick={sendMessage} disabled={!input.trim()}><Send size={14} /></Button>
+            <Button size="sm" onClick={sendMessage} disabled={!input.trim()} aria-label="Send"><Send size={14} /></Button>
           )}
         </div>
       </div>
+    </div>
     </div>
   );
 }
