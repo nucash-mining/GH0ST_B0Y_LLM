@@ -58,6 +58,7 @@ export function CollectiveHardware() {
       </div>
       <p className="px-5 pt-1 text-xs text-ghost-text/70">
         One model network made of the hardware people share with the <Link href="/contribute" className="text-ghost-cyan hover:underline">GH0ST_B0Y Host app</Link>.
+        Each message goes to the computer expected to answer first, by its ping, speed, queue and energy use, so one chat can run on several.
       </p>
 
       <dl className="grid grid-cols-2 md:grid-cols-5 gap-x-6 gap-y-4 px-5 py-5">
@@ -75,7 +76,7 @@ export function CollectiveHardware() {
       <div className="overflow-x-auto border-t border-ghost-border">
         <table className="w-full min-w-[42rem] text-left text-xs">
           <thead className="text-ghost-text/70">
-            <tr>{['Computer', 'State', 'GPU memory free', 'GPU load', 'CPU load', 'Models'].map(h => <th key={h} scope="col" className="px-5 py-2 font-normal">{h}</th>)}</tr>
+            <tr>{['Computer', 'State', 'GPU memory free', 'GPU load', 'CPU load', 'Ping', 'Models'].map(h => <th key={h} scope="col" className="px-5 py-2 font-normal">{h}</th>)}</tr>
           </thead>
           <tbody>
             {hosts.map(h => (
@@ -85,10 +86,11 @@ export function CollectiveHardware() {
                 <td className="px-5 py-2.5">{h.online ? `${n(h.free.vram)} of ${n(h.shared.vram)} GB` : '—'}</td>
                 <td className="px-5 py-2.5">{h.live?.gpuUtil != null ? `${Math.round(h.live.gpuUtil)}%${h.live.tempC != null ? `, ${Math.round(h.live.tempC)}°C` : ''}` : '—'}</td>
                 <td className="px-5 py-2.5">{h.live?.cpuPct != null ? `${Math.round(h.live.cpuPct)}%` : '—'}</td>
-                <td className="px-5 py-2.5">{h.models.join(', ') || '—'}</td>
+                <td className="px-5 py-2.5">{h.pingMs != null ? `${h.pingMs} ms` : '—'}</td>
+                <td className="px-5 py-2.5">{h.models.map(m => (h.speeds[m] ? `${m} (${n(h.speeds[m])} tokens/s)` : m)).join(', ') || '—'}</td>
               </tr>
             ))}
-            {!hosts.length && <tr><td colSpan={6} className="px-5 py-6 text-ghost-text/70">No computer shares hardware yet.</td></tr>}
+            {!hosts.length && <tr><td colSpan={7} className="px-5 py-6 text-ghost-text/70">No computer shares hardware yet.</td></tr>}
           </tbody>
         </table>
       </div>

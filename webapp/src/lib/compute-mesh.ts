@@ -79,6 +79,7 @@ export type LiveNode = {
   vramGb: number | null;
   benchmarkScore: number | null;
   chainRegistered: boolean;
+  shares: ReturnType<typeof nodeAllocation>;
 };
 
 export async function getLiveNodes(model?: string): Promise<LiveNode[]> {
@@ -117,7 +118,7 @@ export async function getLiveNodes(model?: string): Promise<LiveNode[]> {
   const allowed = model ? await Promise.all(fit.map(n => mayServe(n.id, model))) : fit.map(() => true);
   return fit
     .filter((_, i) => allowed[i])
-    .map(({ ramGb: _r, storageGb: _s, allocation: _a, ...n }) => n) as LiveNode[];
+    .map(n => { const { ramGb: _r, storageGb: _s, allocation: _a, ...rest } = n; return { ...rest, shares: nodeAllocation(n) }; });
 }
 
 // ── Earnings recording ────────────────────────────────────────────────────────

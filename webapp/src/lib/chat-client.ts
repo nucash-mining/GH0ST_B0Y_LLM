@@ -21,16 +21,36 @@ const wait = (ms: number, signal: AbortSignal) => new Promise<void>((ok, no) => 
   if (signal.aborted) stop(); else signal.addEventListener('abort', stop, { once: true });
 });
 
-/** Encrypts one message to the host that will answer it, waits for the encrypted answer and opens it. */
-export async function askNetwork(o: {
+type Ask = {
   messages: ChatTurn[]; model: string; memory?: string; own: boolean; private: boolean; signal: AbortSignal;
-  onHost: (h: ChatHost) => void;
-}): Promise<ChatAnswer> {
+  onHost: (h: ChatHost, movedFrom?: string) => void;
+};
+const MAX_HOSTS = 3;
+
+/**
+ * Asks the best host. If it fails or goes silent, the message is encrypted again for the next best one,
+ * so an answer doesn't depend on any single computer.
+ */
+export async function askNetwork(o: Ask): Promise<ChatAnswer> {
+  const avoid: string[] = [];
+  for (let from: string | undefined; ;) {
+    try { return await askHost(o, avoid, from); }
+    catch (e) {
+      const lost = (e as { lost?: ChatHost }).lost;
+      if (!lost || o.own || avoid.length + 1 >= MAX_HOSTS) throw e;
+      avoid.push(lost.id);
+      from = lost.name;
+    }
+  }
+}
+
+/** Encrypts one message to the host that will answer it, waits for the encrypted answer and opens it. */
+async function askHost(o: Ask, avoid: string[], from?: string): Promise<ChatAnswer> {
   const key = newKeyPair();   // used for this message only
   const rid = crypto.randomUUID();
   let host: ChatHost, jobId: string;
   for (let attempt = 0; ; attempt++) {
-    host = await json(await apiFetch(`/api/chat/host?model=${encodeURIComponent(o.model)}&own=${o.own ? 1 : 0}`, { signal: o.signal }));
+    host = await json(await apiFetch(`/api/chat/host?model=${encodeURIComponent(o.model)}&own=${o.own ? 1 : 0}&avoid=${avoid.join(',')}`, { signal: o.signal }));
     if (!isPubKey(host.pubKey)) throw new Error('The host has no valid encryption key');
     const sealed = await sealJson(key.priv, host.pubKey, { v: 1, t: 'req', rid, model: host.model, ts: Date.now(), messages: o.messages, memory: o.memory || undefined });
     try {
@@ -43,17 +63,18 @@ export async function askNetwork(o: {
       if (!(e as { retry?: boolean }).retry || attempt >= 2) throw e;   // the host restarted with a new key
     }
   }
-  o.onHost(host);
+  o.onHost(host, from);
+  const lost = () => Object.assign(new Error(`${host.name} could not answer. Send the message again.`), { lost: host });
 
   const url = `/api/chat/poll?jobId=${jobId}`;
   const erase = () => { void apiFetch(url, { method: 'DELETE' }).catch(() => {}); };
   try {
     for (const end = Date.now() + TIMEOUT_MS; Date.now() < end;) {
-      await wait(1_500, o.signal);
+      await wait(1_000, o.signal);
       const r = await apiFetch(url, { signal: o.signal }).catch(e => { if (o.signal.aborted) throw e; return null; });
       if (!r || r.status === 429 || r.status >= 500) continue;   // a short network problem: keep waiting
       const d = await json(r);
-      if (d.status === 'failed') throw new Error(`${host.name} could not answer. Send the message again.`);
+      if (d.status === 'failed' || d.hostGone) throw lost();
       if (d.status !== 'completed') continue;
       if (!d.sealedResult) throw new Error('This answer was already collected');
       const reply = await openReply(key.priv, host.pubKey, d.sealedResult, rid);

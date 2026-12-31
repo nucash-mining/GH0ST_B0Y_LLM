@@ -9,7 +9,9 @@ import { prisma } from './prisma';
 import { fallbacksFor, getLiveNodes } from './compute-mesh';
 import { computersOf } from './operator';
 import { nodeAllocation } from './market';
-import { allocationCanRun, fitsFor } from './model-ladder';
+import { allocationCanRun, fitOn, fitsFor, LADDER_BY_ID } from './model-ladder';
+import { bestHost } from './host-score';
+import { hostSpeeds, pingOf } from './host-speed';
 import { liveSample, type JobUsage } from './live-hardware';
 import { slotsOf } from './host-slots';
 import { billableOutputTokens } from './billing';
@@ -27,32 +29,46 @@ const KEEP_RESULT_MS = 10 * 60_000;
 const PENDING_MS = 5 * 60_000;
 const RUNNING_MS = 11 * 60_000;
 
+const UNMEASURED = 0.5;             // an estimate from hardware is rosier than what a host delivers
+const SILENT_MS = 90_000;
+
 export type Host = { id: string; name: string; pubKey: string; model: string };
 const oracleKey = (): KeyPair => shared('oracleKey', newKeyPair);
 
 const WIPED = { messages: [], sealed: null, sealedResult: null, result: null, clientPub: null };
 
-/** Which host runs this chat: one that passed its model check, has a key, and has the most free capacity. */
-export async function pickHost(model: string, ownerEmail: string | null): Promise<Host | { error: string; status: number }> {
+/**
+ * Which host runs this message: of those that passed their model check and have a key, the one expected to
+ * answer first by ping, queue and speed, leaning towards less energy (lib/host-score.ts). Every message is
+ * placed anew, so one chat can use several computers. `avoid`: hosts that just failed this message.
+ */
+export async function pickHost(model: string, ownerEmail: string | null, avoid: string[] = []): Promise<Host | { error: string; status: number }> {
   if (ownerEmail !== null) return pickOwnHost(model, ownerEmail);
   const waiting = await prisma.inferenceJob.groupBy({
     by: ['targetNodeId'], where: { status: { in: ['pending', 'processing'] }, audit: false }, _count: true,
   });
   const queue = new Map(waiting.map(w => [w.targetNodeId, w._count]));
+  const speeds = await hostSpeeds();
   let full = false;
   for (const m of [model, ...fallbacksFor(model)]) {
-    const all = (await getLiveNodes(m)).filter(n => n.msgPubKey);
+    const all = (await getLiveNodes(m)).filter(n => n.msgPubKey && !avoid.includes(n.id));
     const nodes = all.filter(n => (queue.get(n.id) ?? 0) < slotsOf(n.id) + MAX_WAITING_PER_HOST);
     if (all.length && !nodes.length) full = true;
     if (!nodes.length) continue;
-    const load = (id: string) => (queue.get(id) ?? 0) / slotsOf(id) * 1000 + (liveSample(id)?.gpuUtil ?? 50);
-    const best = nodes.sort((a, b) => load(a.id) - load(b.id))[0];
+    const best = bestHost(nodes.map(n => {
+      const seen = speeds.get(`${n.id}|${m}`), q = queue.get(n.id) ?? 0, a = n.shares;
+      const guess = LADDER_BY_ID[m] ? fitOn(LADDER_BY_ID[m], { vramGb: a.vram, ramGb: a.ram, threads: a.cpu })?.tokensPerSec : undefined;
+      return {
+        ...n, rttMs: pingOf(n.id), tokensPerSec: seen?.tokensPerSec ?? (guess ?? 20) * UNMEASURED, energyRatio: seen?.energyRatio ?? null,
+        queue: q, slots: slotsOf(n.id), gpuBusyPct: q ? null : liveSample(n.id)?.gpuUtil ?? null,
+      };
+    }))!;
     return { id: best.id, name: best.name, pubKey: best.msgPubKey!, model: m };
   }
   // No host can take it: the oracle's own machine, on its own loopback Ollama.
   const local = await listModels();
   const m = [model, ...fallbacksFor(model)].find(x => local.includes(x));
-  if (m && !full && (queue.get(ORACLE_HOST) ?? 0) < 1 + MAX_WAITING_PER_HOST) return { id: ORACLE_HOST, name: 'oracle', pubKey: oracleKey().pub, model: m };
+  if (m && !full && !avoid.includes(ORACLE_HOST) && (queue.get(ORACLE_HOST) ?? 0) < 1 + MAX_WAITING_PER_HOST) return { id: ORACLE_HOST, name: 'oracle', pubKey: oracleKey().pub, model: m };
   return full ? { error: 'Every host is busy. Try again in a minute.', status: 503 } : { error: 'No host that can run this model is online.', status: 503 };
 }
 
@@ -149,10 +165,26 @@ export function cleanOptions(o: JobOptions | undefined): JobOptions {
   return out;
 }
 
+/** No sign of life from the host that has this job: another one can take the message. */
+export async function hostSilent(hostId: string | null): Promise<boolean> {
+  if (!hostId || hostId === ORACLE_HOST || liveSample(hostId)) return false;
+  const n = await prisma.node.findUnique({ where: { id: hostId }, select: { lastHeartbeat: true } });
+  return !n?.lastHeartbeat || Date.now() - n.lastHeartbeat.getTime() > SILENT_MS;
+}
+
+/** A host that asks for work with nothing running never got the jobs marked as running there: hand them out again. */
+export const returnLostJobs = (nodeId: string) => prisma.inferenceJob.updateMany({
+  where: { nodeId, status: 'processing' }, data: { status: 'pending', nodeId: null, claimedAt: null },
+});
+
 export async function wipeJob(id: string, userId: string): Promise<boolean> {
   const where = { id, userId, audit: false };
   const cancelled = await prisma.inferenceJob.updateMany({ where: { ...where, status: 'pending' }, data: { ...WIPED, status: 'failed', completedAt: new Date() } });
   if (cancelled.count) return true;
+  const running = await prisma.inferenceJob.findFirst({ where: { ...where, status: 'processing' }, select: { nodeId: true } });
+  if (running && await hostSilent(running.nodeId)) {
+    return (await prisma.inferenceJob.updateMany({ where: { ...where, status: 'processing' }, data: { ...WIPED, status: 'failed', completedAt: new Date() } })).count > 0;
+  }
   return (await prisma.inferenceJob.updateMany({ where: { ...where, status: { in: ['completed', 'failed'] } }, data: WIPED })).count > 0;
 }
 

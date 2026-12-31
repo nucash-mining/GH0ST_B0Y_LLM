@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { chatAccount } from '@/lib/chat-account';
-import { relayKey, sweepJobs, wipeJob, type Receipt } from '@/lib/sealed-jobs';
+import { hostSilent, relayKey, sweepJobs, wipeJob, type Receipt } from '@/lib/sealed-jobs';
 import { openReply } from '@/lib/wattx-seal';
 
 export const dynamic = 'force-dynamic';
@@ -15,7 +15,7 @@ export async function GET(req: NextRequest) {
   sweepJobs();
   const job = await prisma.inferenceJob.findFirst({
     where: { id: idOf(req), userId: who.userId, audit: false },
-    select: { id: true, status: true, sealedResult: true, tokensUsed: true, model: true, clientPub: true, hostPub: true, usage: true },
+    select: { id: true, status: true, sealedResult: true, tokensUsed: true, model: true, clientPub: true, hostPub: true, usage: true, targetNodeId: true },
   });
   if (!job) return Response.json({ error: 'Job not found' }, { status: 404 });
   const { receipt, ...hardware } = (job.usage ?? {}) as { receipt?: Receipt };
@@ -28,7 +28,8 @@ export async function GET(req: NextRequest) {
     await wipeJob(job.id, who.userId);
     return Response.json(result === null ? { ...out, status: 'failed' } : { ...out, result });
   }
-  return Response.json({ ...out, sealedResult: job.sealedResult });
+  const waiting = job.status === 'pending' || job.status === 'processing';
+  return Response.json({ ...out, sealedResult: job.sealedResult, hostGone: waiting && await hostSilent(job.targetNodeId) });
 }
 
 /** DELETE — delivered or cancelled: erase what the oracle still holds. */

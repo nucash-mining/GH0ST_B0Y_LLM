@@ -40,12 +40,16 @@ func NewOracle(base, token string) *Oracle {
 }
 
 func (o *Oracle) do(method, path string, body any, out any) error {
+	return o.doCtx(context.Background(), method, path, body, out)
+}
+
+func (o *Oracle) doCtx(ctx context.Context, method, path string, body any, out any) error {
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequest(method, o.Base+path, rd)
+	req, err := http.NewRequestWithContext(ctx, method, o.Base+path, rd)
 	if err != nil {
 		return err
 	}
@@ -121,16 +125,21 @@ type Job struct {
 	Options  map[string]any  `json:"options"`
 }
 
+// pollWait is how long the network keeps a request for work open, so a chat arrives the moment it is sent.
+const pollWait = 20 * time.Second
+
 // NextJob asks for work. While jobs run it names their model: the network then sends no other one.
-func (o *Oracle) NextJob(running string) (*Job, error) {
+func (o *Oracle) NextJob(ctx context.Context, running string) (*Job, error) {
 	var r struct {
 		Job *Job `json:"job"`
 	}
 	path := "/api/nodes/jobs"
 	if running != "" {
 		path += "?running=" + url.QueryEscape(running)
+	} else {
+		path += fmt.Sprintf("?wait=%d", int(pollWait.Seconds()))
 	}
-	if err := o.do("GET", path, nil, &r); err != nil {
+	if err := o.doCtx(ctx, "GET", path, nil, &r); err != nil {
 		return nil, err
 	}
 	return r.Job, nil
@@ -149,7 +158,16 @@ func (o *Oracle) Fail(id string) error {
 	return o.do("POST", "/api/nodes/jobs/"+url.PathEscape(id), map[string]any{"failed": true}, nil)
 }
 
-func (o *Oracle) Live(s Sample) error { return o.do("POST", "/api/nodes/live", s, nil) }
+// Live sends a reading, then returns the code in the answer at once: that is how the network times our ping.
+func (o *Oracle) Live(s Sample) error {
+	var r struct {
+		Ping string `json:"ping"`
+	}
+	if err := o.do("POST", "/api/nodes/live", s, &r); err != nil || r.Ping == "" {
+		return err
+	}
+	return o.do("POST", "/api/nodes/live", map[string]string{"pong": r.Ping}, nil)
+}
 
 // Me is the node's own summary: settings, served work, plan payouts, prices (GET /api/nodes/me).
 func (o *Oracle) Me() (json.RawMessage, error) {

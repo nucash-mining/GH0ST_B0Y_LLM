@@ -8,6 +8,7 @@ import { spendableCredits } from '@/lib/charge';
 import { readJson } from '@/lib/guard';
 import { overLimit } from '@/lib/network-limits';
 import { hostKey, inputTokensOf, MAX_SEALED_B64, ORACLE_HOST, pickHost, runOnOracle, sealFor, sweepJobs } from '@/lib/sealed-jobs';
+import { wakeHost } from '@/lib/job-wait';
 import { cleanTurns, isPubKey, MAX_MEMORY_CHARS } from '@/lib/wattx-seal';
 
 export const runtime = 'nodejs';
@@ -75,6 +76,6 @@ export async function POST(req: NextRequest) {
       targetNodeId: job.hostId, private: !!body.private || !!account?.privateMode,
     },
   });
-  if (job.hostId === ORACLE_HOST) runOnOracle(id);
+  if (job.hostId === ORACLE_HOST) runOnOracle(id); else wakeHost(job.hostId);
   return Response.json({ queued: true, jobId: id, node: true, model: job.model });
 }

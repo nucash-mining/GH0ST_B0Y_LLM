@@ -370,6 +370,15 @@ func short(s string) string {
 func (h *Host) jobLoop() {
 	defer h.wg.Done()
 	ended := make(chan struct{}, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { // stopping doesn't wait for an open request
+		select {
+		case <-h.stop:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	for {
 		select {
 		case <-h.stop:
@@ -385,8 +394,12 @@ func (h *Host) jobLoop() {
 		h.mu.Unlock()
 		wait := 5 * time.Second
 		if n < slots {
-			job, err := h.oracle().NextJob(model)
-			if err != nil {
+			asked := time.Now()
+			job, err := h.oracle().NextJob(ctx, model)
+			if err == nil && job == nil && model == "" && time.Since(asked) > pollWait/2 {
+				continue // the request was kept open: ask again at once
+			}
+			if err != nil && ctx.Err() == nil {
 				h.logf("warn", "Job poll: %v", err)
 			}
 			if job != nil {

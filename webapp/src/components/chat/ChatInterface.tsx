@@ -250,7 +250,7 @@ export function ChatInterface() {
       updateAssistant(assistantMsg.id, { content: 'Finding a free computer', queued: true });
       const answer = await askNetwork({
         messages: turns, model, memory: memory?.slice(0, 32_000), own: ownNodeOnly, private: privateMode, signal: abort.signal,
-        onHost: h => updateAssistant(assistantMsg.id, { content: `Encrypted to ${h.name}, running ${h.model}`, queued: true }),
+        onHost: (h, from) => updateAssistant(assistantMsg.id, { content: `${from ? `${from} dropped out. ` : ''}Encrypted to ${h.name}, running ${h.model}`, queued: true }),
       });
       updateAssistant(assistantMsg.id, {
         content: answer.content, queued: false, tokensUsed: answer.tokensUsed, usage: answer.usage,

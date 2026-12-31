@@ -45,7 +45,7 @@ try {
   const host = (await call('/api/chat/host?model=llama3.2:3b', { t: T })).d;
   ok('the site names the host and its key', seal.isPubKey(host.pubKey) && host.name.includes('Test PC'), host);
   if (!host.pubKey) throw new Error('no host, the rest needs one');
-  const secret = 'Zebra' + Array.from(crypto.getRandomValues(new Uint8Array(6)), x => 'aeioulmnrst'[x % 11]).join(''), ask = `My dog is called ${secret}. What is my dog called?`;
+  const secret = ['Waffles', 'Pickles', 'Biscuit', 'Pretzel', 'Nugget', 'Muffin'][crypto.getRandomValues(new Uint8Array(1))[0] % 6], ask = `My dog is called ${secret}. What is my dog called?`;
   const k = seal.newKeyPair(), rid = crypto.randomUUID();
   const mk = (over = {}) => seal.sealJson(k.priv, host.pubKey, { v: 1, t: 'req', rid, model: host.model, ts: Date.now(), messages: [{ role: 'user', content: ask }], ...over });
   const send = (sealed, over = {}) => call('/api/chat', { t: T, b: { sealed, clientPub: k.pub, hostId: host.id, hostPub: host.pubKey, model: host.model, ...over } });
@@ -70,7 +70,7 @@ try {
   const old = await call('/api/chat', { t: T, b: { model: 'llama3.2:3b', messages: [{ role: 'system', content: 'evil' }, { role: 'user', content: ask }] } });
   ok('older clients still work', old.s === 200, old.d);
   ok('and are stored encrypted', !dump().includes(secret));
-  const op = await until(old.d?.jobId); ok('an older client gets its answer', op?.result?.includes(secret), op);
+  const op = await until(old.d?.jobId); ok('an older client gets its answer', op?.result?.includes(secret), op?.result ?? op);
   ok('and it is erased', !dump().includes(secret));
   hw = (await call('/api/hardware')).d;
   ok('processes are listed without user data', hw.processes.length >= 2 && !/\w@\w|0x[0-9a-f]{40}|credits|receipt/i.test(JSON.stringify(hw)), hw.processes[0]);

@@ -20,6 +20,7 @@ Usage: python3 ghostboy-agent.py --token YOUR_AGENT_TOKEN
                         BOINC client in if it isn't yet (or put the key in DIR/kessler_key, deleted once used). The GooseCoin wallet's own client signs in in the wallet
 """
 
+import http.client
 import argparse
 import atexit
 import base64
@@ -42,10 +43,11 @@ import urllib.parse
 from datetime import datetime
 
 API_BASE = os.environ.get("GHOSTBOY_API", "https://llm-api.wattxchange.app").rstrip("/")  # override with --api
-AGENT_VERSION = "1.6"
+AGENT_VERSION = "1.7"
 AGENT_UA = f"GH0ST_B0Y-node-agent/{AGENT_VERSION} (+https://llm-api.wattxchange.app)"
 OLLAMA_BASE = "http://127.0.0.1:11434"
-POLL_INTERVAL = 5      # seconds between job polls
+POLL_INTERVAL = 5      # seconds between job polls when the network can't keep one open
+POLL_WAIT = 20         # seconds a request for work stays open, so a chat arrives the moment it is sent
 LIVE_INTERVAL = 10     # seconds between live hardware readings
 HEARTBEAT_INTERVAL = 60
 HEADLESS = False
@@ -880,7 +882,7 @@ science = None   # set by --science
 
 # ── API calls ─────────────────────────────────────────────────────────────────
 
-def api(method, path, data=None, token=None):
+def api(method, path, data=None, token=None, timeout=15):
     url = f"{API_BASE}{path}"
     payload = json.dumps(data).encode() if data else None
     # Cloudflare's browser-integrity check (error 1010) rejects urllib's default
@@ -890,7 +892,7 @@ def api(method, path, data=None, token=None):
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, data=payload, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read()), None
     except urllib.error.HTTPError as e:
         return None, f"HTTP {e.code}: {e.read().decode()}"
@@ -1085,11 +1087,15 @@ def job_loop(token):
                 ended.clear()
                 continue
             # While jobs run, the network is told their model and sends no other one.
-            data, err = api("GET", "/api/nodes/jobs" + (f"?running={urllib.parse.quote(model)}" if model else ""), token=token)
+            asked = time.monotonic()
+            data, err = api("GET", "/api/nodes/jobs" + (f"?running={urllib.parse.quote(model)}" if model else f"?wait={POLL_WAIT}"),
+                            token=token, timeout=POLL_WAIT + 15)
             if err:
                 state.log(f"Poll error: {err}", "red")
             job = data.get("job") if data and not err else None
             if not job:
+                if not err and not model and time.monotonic() - asked > POLL_WAIT / 2:
+                    continue   # the request was kept open: ask again at once
                 ended.wait(POLL_INTERVAL)
                 ended.clear()
                 continue
@@ -1135,13 +1141,38 @@ def run_job(token, job, ended):
         ended.set()
 
 
+def send_live(sample, token):
+    """Sends a reading, then returns the code in the answer at once on the same connection: that is how the network times our ping."""
+    u = urllib.parse.urlsplit(API_BASE)
+    if urllib.request.getproxies().get(u.scheme):
+        return api("POST", "/api/nodes/live", sample, token=token)[1]
+    conn = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(u.netloc, timeout=15)
+    headers = {"Content-Type": "application/json", "User-Agent": AGENT_UA, "Authorization": f"Bearer {token}"}
+    try:
+        def post(body):
+            conn.request("POST", f"{u.path}/api/nodes/live", json.dumps(body), headers)
+            r = conn.getresponse()
+            text = r.read()
+            if r.status != 200:
+                raise RuntimeError(f"HTTP {r.status}: {text[:200].decode(errors='replace')}")
+            return json.loads(text)
+        code = post(sample).get("ping")
+        if code:
+            post({"pong": code})
+        return None
+    except Exception as e:
+        return str(e)
+    finally:
+        conn.close()
+
+
 def live_loop(token):
     """Sends what this computer uses now. The network shows it and keeps it in memory only."""
     said = False
     cpu_percent()
     while True:
         time.sleep(LIVE_INTERVAL)
-        _, err = api("POST", "/api/nodes/live", live_sample(), token=token)
+        err = send_live(live_sample(), token)
         if err and not said:
             state.log(f"Live reading not sent: {err}", "yellow")
         said = bool(err)

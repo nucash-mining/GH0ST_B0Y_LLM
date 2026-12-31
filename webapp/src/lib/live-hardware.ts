@@ -12,6 +12,7 @@ import { allocationCanRun, LADDER_BY_ID, modelVramGb } from './model-ladder';
 import { jobRef } from './genesis-ledger';
 import { cleanNum, shared } from './guard';
 import { slotsOf } from './host-slots';
+import { hostSpeeds, pingOf } from './host-speed';
 
 const ONLINE_MS = 5 * 60_000;
 const LIVE_MS = 45_000;
@@ -87,6 +88,7 @@ export async function hardwareSnapshot() {
     }),
   ]);
 
+  const speeds = await hostSpeeds();
   const shared_ = { ...NONE }, inUse = { ...NONE }, free = { ...NONE };
   const hosts = await Promise.all(nodes.map(async n => {
     const online = !!n.lastHeartbeat && now - n.lastHeartbeat.getTime() < ONLINE_MS;
@@ -109,6 +111,8 @@ export async function hardwareSnapshot() {
       id: n.id, name: n.name, gpu: n.gpuModel, cpu: n.cpuModel, online, onChain: n.chainRegistered,
       sealed: !!n.msgPubKey, busy: answering.length >= slots, answering: answering.length, slots, waiting: open.filter(j => j.status === 'pending' && j.targetNodeId === n.id).length,
       models: ready, shared: a, inUse: used, free: Object.fromEntries(KEYS.map(k => [k, r1(left[k])])) as Amount,
+      pingMs: online ? pingOf(n.id) : null,
+      speeds: online ? Object.fromEntries(ready.flatMap(m => { const s = speeds.get(`${n.id}|${m}`); return s ? [[m, r1(s.tokensPerSec)]] : []; })) as Record<string, number> : {},
       live: live && { ...live, ageSec: Math.round((now - live.at) / 1000) },
     };
   }));

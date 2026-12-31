@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Full run on throwaway parts: Postgres in Docker, a fresh set of the 7 chains, the built site, the Python
-# agent and this computer's Ollama (needs llama3.2:3b). Usage: tests/e2e.sh WORK_DIR   (KEEP=1 leaves it running)
+# agent and this computer's Ollama (needs llama3.2:3b). Usage: tests/e2e.sh WORK_DIR   (KEEP=1 leaves it running,
+# TEST=routing runs simulated hosts instead of the real agent)
 set -euo pipefail
 W=$(realpath -m "${1:?work folder}"); HERE=$(cd "$(dirname "$0")/.." && pwd); GEN=$(realpath "$HERE/../..")
 mkdir -p "$W"; cd "$W"
@@ -52,4 +53,4 @@ for _ in $(seq 60); do docker exec gb-e2e-pg pg_isready -h 127.0.0.1 -U postgres
 (cd web && env $(cat ../web.env) npx prisma db push --skip-generate >/dev/null)
 (cd web && exec env $(cat ../web.env) nohup node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3391) > web.log 2>&1 & echo $! > web.pid
 for _ in $(seq 60); do curl -sf -o /dev/null http://127.0.0.1:3391/api/hardware && curl -sf -o /dev/null http://127.0.0.1:8391/explorer/chains && break; sleep .5; done
-cd web && node --import ./tests/ts.mjs --experimental-strip-types tests/e2e.mjs
+cd web && NEXT_PUBLIC_API_BASE=http://127.0.0.1:3391 node --import ./tests/ts.mjs --experimental-strip-types "tests/${TEST:-e2e}.mjs"
