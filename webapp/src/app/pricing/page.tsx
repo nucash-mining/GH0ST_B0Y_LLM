@@ -102,7 +102,6 @@ export default function PricingPage() {
     <div className="max-w-6xl mx-auto px-4 py-16 space-y-14">
       <header className="text-center space-y-3">
         <h1 className="text-4xl font-mono font-bold text-ghost-cyan tracking-widest">ORACLE ACCESS</h1>
-        <p className="text-ghost-green font-mono text-xs">✦ New accounts receive 10,000 free credits</p>
       </header>
 
       {msg && (
