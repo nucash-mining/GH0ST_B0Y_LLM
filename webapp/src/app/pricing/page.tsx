@@ -1,18 +1,11 @@
 'use client';
-import { useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { useAccount, useSendTransaction, useSwitchChain } from 'wagmi';
-import { parseEther } from 'viem';
 import { Check, Server, ShieldCheck } from 'lucide-react';
-import { apiFetch } from '@/lib/api';
-import { useSession } from '@/lib/client-session';
 import { GlowCard } from '@/components/ui/GlowCard';
 import { Button } from '@/components/ui/Button';
-import { CryptoPayment } from '@/components/payment/CryptoPayment';
 import { ModelPlans } from '@/components/payment/ModelPlans';
 import {
-  CREDITS_PER_USD, PLANS, PROVIDER_SHARE, maxIncludedUsd, planCredits, type Plan,
+  CREDITS_PER_USD, PLANS, PROVIDER_SHARE, maxIncludedUsd, planCredits,
 } from '@/lib/billing';
 import { LADDER } from '@/lib/model-ladder';
 import { ELECTRICITY_USD_PER_KWH, HOST_MARGIN, REFERENCE, modelEnergy, tokensPerUsd } from '@/lib/energy-pricing';
@@ -20,82 +13,7 @@ import { formatTokens } from '@/lib/utils';
 
 const usd = (x: number) => `$${x < 0.01 ? x.toFixed(4) : x < 1 ? x.toFixed(3) : x.toFixed(2)}`;
 
-// Payments are verified on NEXT_PUBLIC_CHAIN_ID (lib/web3.ts): send them there, never on whatever
-// network the wallet happens to be on (it would be unverifiable, so no credits).
-const PAYMENT_CHAIN_ID = Number(process.env.NEXT_PUBLIC_CHAIN_ID ?? 11155111);
-const RECEIVER = process.env.NEXT_PUBLIC_PAYMENT_RECEIVER as `0x${string}` | undefined;
-const ETH_PRICE = Number(process.env.NEXT_PUBLIC_ETH_PRICE_USD ?? 3000);
-
 export default function PricingPage() {
-  const { data: session } = useSession();
-  const router = useRouter();
-  const { isConnected, chainId } = useAccount();
-  const { switchChainAsync } = useSwitchChain();
-  const { sendTransactionAsync } = useSendTransaction();
-  const [loading, setLoading] = useState<string | null>(null);
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [showCrypto, setShowCrypto] = useState(false);
-
-  function requireSignIn() {
-    if (session) return true;
-    router.push('/auth/signin?callbackUrl=/pricing');
-    return false;
-  }
-
-  async function payCard(planId: string) {
-    if (!requireSignIn()) return;
-    setLoading(`card-${planId}`);
-    setMsg(null);
-    try {
-      const res = await apiFetch('/api/payments/stripe/create-session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ plan: planId }),
-      });
-      const body = await res.json();
-      if (!res.ok || !body.url) throw new Error(body.error ?? 'Card checkout unavailable');
-      window.location.href = body.url;
-    } catch (e) {
-      setMsg({ ok: false, text: e instanceof Error ? e.message : 'Checkout failed' });
-    } finally {
-      setLoading(null);
-    }
-  }
-
-  async function payEth(plan: Plan) {
-    if (!requireSignIn()) return;
-    if (!session?.user.walletAddress) { setMsg({ ok: false, text: 'ETH payments need a wallet sign-in (the payment must come from that wallet).' }); return; }
-    if (!isConnected || !RECEIVER) { setMsg({ ok: false, text: 'Connect your wallet first.' }); return; }
-    setLoading(`eth-${plan.id}`);
-    setMsg(null);
-    try {
-      const eth = ((plan.priceUsd / ETH_PRICE) * 1.01).toFixed(6); // 1% buffer for price drift
-      if (chainId !== PAYMENT_CHAIN_ID) await switchChainAsync({ chainId: PAYMENT_CHAIN_ID });
-      const hash = await sendTransactionAsync({ chainId: PAYMENT_CHAIN_ID, to: RECEIVER, value: parseEther(eth) });
-      setMsg({ ok: true, text: 'Payment sent, waiting for confirmation…' });
-      // Verify (retry while the tx confirms)
-      for (let i = 0; i < 20; i++) {
-        const res = await apiFetch('/api/subscriptions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ planId: plan.id, txHash: hash }),
-        });
-        const body = await res.json().catch(() => ({}));
-        if (res.ok) {
-          setMsg({ ok: true, text: `${plan.name} active: ${formatTokens(body.creditsRemaining)} credits until ${new Date(body.periodEnd).toLocaleDateString()}` });
-          return;
-        }
-        if (res.status !== 400) throw new Error(body.error ?? 'Verification failed');
-        await new Promise(r => setTimeout(r, 6000));
-      }
-      throw new Error(`Couldn't confirm ${hash} yet. It will still count: open Account later or contact support with the hash.`);
-    } catch (e) {
-      setMsg({ ok: false, text: e instanceof Error ? e.message : 'Payment failed' });
-    } finally {
-      setLoading(null);
-    }
-  }
-
   const glows: ('cyan' | 'purple' | 'green')[] = ['cyan', 'purple', 'green'];
 
   return (
@@ -103,12 +21,6 @@ export default function PricingPage() {
       <header className="text-center space-y-3">
         <h1 className="text-4xl font-mono font-bold text-ghost-cyan tracking-widest">ORACLE ACCESS</h1>
       </header>
-
-      {msg && (
-        <div className={`max-w-2xl mx-auto p-3 rounded-lg border font-mono text-xs text-center ${msg.ok ? 'border-ghost-green/40 text-ghost-green bg-ghost-green/5' : 'border-ghost-red/40 text-ghost-red bg-ghost-red/5'}`}>
-          {msg.text}
-        </div>
-      )}
 
       {/* Per-token rates */}
       <section>
@@ -162,7 +74,8 @@ export default function PricingPage() {
 
       {/* Plans */}
       <section>
-        <h2 className="font-mono text-sm tracking-widest uppercase text-ghost-text mb-4">Monthly plans</h2>
+        <h2 className="font-mono text-sm tracking-widest uppercase text-ghost-text mb-1">Monthly plans</h2>
+        <p className="font-mono text-[11px] text-ghost-muted mb-4">These open when card payments do. The $5 model plans above can be paid for now.</p>
         <div className="grid md:grid-cols-3 gap-5">
           {PLANS.map((p, i) => {
             const bonus = Math.round((p.includedUsd / p.priceUsd - 1) * 100);
@@ -184,14 +97,7 @@ export default function PricingPage() {
                     </li>
                   ))}
                 </ul>
-                <div className="space-y-2">
-                  <Button className="w-full justify-center" variant={i === 1 ? 'primary' : 'secondary'} loading={loading === `card-${p.id}`} onClick={() => payCard(p.id)}>
-                    Subscribe with card
-                  </Button>
-                  <Button className="w-full justify-center" variant="ghost" loading={loading === `eth-${p.id}`} onClick={() => payEth(p)} disabled={!RECEIVER}>
-                    Pay 1 month in ETH (~{(p.priceUsd / ETH_PRICE).toFixed(4)})
-                  </Button>
-                </div>
+                <Button className="w-full justify-center" variant="secondary" disabled>Pay with card (coming soon)</Button>
               </GlowCard>
             );
           })}
@@ -206,9 +112,8 @@ export default function PricingPage() {
           </div>
           <ul className="space-y-2 font-mono text-xs text-ghost-muted">
             <li>• Paying with credits: the node that serves a request earns <span className="text-ghost-text">{Math.round(PROVIDER_SHARE * 100)}% of its list price</span>, which is {Math.round(HOST_MARGIN * 100)}% more than the electricity it used at ${ELECTRICITY_USD_PER_KWH.toFixed(2)}/kWh.</li>
-            <li>• $5 model plans: {Math.round(PROVIDER_SHARE * 100)}% of each plan is paid on Polygon, in the coin the subscriber used, to the hosts that served <span className="text-ghost-text">that subscriber</span>, split by the work each did. Unused allowance is still paid to hosts.</li>
+            <li>• $5 model plans: {Math.round(PROVIDER_SHARE * 100)}% of each plan is paid on Polygon, in the coin the subscriber used, to the hosts that served <span className="text-ghost-text">that subscriber</span>, split by the work each did. If a subscriber sends nothing, their plan is split by the work each host did for that model&apos;s other subscribers.</li>
             <li>• Monthly credit plans only include as much usage as their price can cover: at most the plan price ÷ {PROVIDER_SHARE} (a ${PLANS[0].priceUsd} plan can include up to ${maxIncludedUsd(PLANS[0].priceUsd).toFixed(2)}). So a subscriber using their full allowance still pays providers in full.</li>
-            <li>• Components the network is short on earn a bigger slice: see <Link href="/stats" className="text-ghost-cyan hover:underline">network stats</Link>.</li>
           </ul>
           <Link href="/contribute" className="inline-block mt-4 font-mono text-xs text-ghost-green hover:underline">Estimate what your hardware earns →</Link>
         </GlowCard>
@@ -223,19 +128,6 @@ export default function PricingPage() {
           </ul>
           <Link href="/vault" className="inline-block mt-4 font-mono text-xs text-ghost-purple hover:underline">Open your vault →</Link>
         </GlowCard>
-      </section>
-
-      {/* Top-ups */}
-      <section className="space-y-4">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="font-mono text-sm tracking-widest uppercase text-ghost-text">Pay as you go</h2>
-          <span className="font-mono text-[11px] text-ghost-muted">Credits never expire</span>
-        </div>
-        <div className="flex flex-wrap gap-3">
-          <Button variant="secondary" loading={loading === 'card-starter'} onClick={() => payCard('starter')}>$5 card top-up · 500K credits</Button>
-          <Button variant="ghost" onClick={() => { if (requireSignIn()) setShowCrypto(v => !v); }}>{showCrypto ? 'Hide' : 'Top up with'} ETH</Button>
-        </div>
-        {showCrypto && <div className="max-w-xl"><CryptoPayment onSuccess={() => setMsg({ ok: true, text: 'Credits added.' })} /></div>}
       </section>
 
       <p className="text-center font-mono text-[11px] text-ghost-muted">

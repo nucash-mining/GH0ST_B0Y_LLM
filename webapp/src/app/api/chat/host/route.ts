@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { activePlanModels, chatAccount } from '@/lib/chat-account';
 import { resolveModelName } from '@/lib/model-availability';
+import { overLimit } from '@/lib/network-limits';
 import { pickHost, sweepJobs } from '@/lib/sealed-jobs';
 import { fingerprint } from '@/lib/wattx-seal';
 
@@ -16,5 +17,7 @@ export async function GET(req: NextRequest) {
   const model = await resolveModelName(asked, await activePlanModels(who.userId));
   const host = await pickHost(model, req.nextUrl.searchParams.get('own') === '1' ? who.operator : null);
   if ('error' in host) return Response.json({ error: host.error }, { status: host.status });
+  const over = await overLimit(who.userId, who.operator, host.model, host.id);
+  if (over) return over;
   return Response.json({ ...host, fingerprint: fingerprint(host.pubKey) });
 }

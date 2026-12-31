@@ -1,6 +1,6 @@
 import { getSession } from '@/lib/session';
 import { NextRequest } from 'next/server';
-import { verifyEthPayment, ethToTokens, paymentBelongsTo } from '@/lib/web3';
+import { verifyEthPayment, ethToTokens, ethPaymentsLive, ethPaymentsOff, paymentBelongsTo } from '@/lib/web3';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 
@@ -9,6 +9,8 @@ export async function POST(req: NextRequest) {
   if (!session?.user?.id) {
     return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 });
   }
+
+  if (!ethPaymentsLive()) return ethPaymentsOff();
 
   const { txHash } = await req.json();
   if (!txHash) {

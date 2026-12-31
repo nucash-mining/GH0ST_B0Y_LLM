@@ -7,10 +7,10 @@
  * 1. Revenue pool = USD value of tokens users spent on the network in the last 24h
  *    × PROVIDER_REVENUE_SHARE. This is the money that actually flows to nodes
  *    (see recordNodeUsage in compute-mesh.ts).
- * 2. The pool is split across components by WEIGHT × SCARCITY. A component the
- *    network is short on (needed > online supply) gets a bigger slice.
- * 3. Your slice of a component pool = your allocation / (online supply + yours),
- *    scaled by the hours per day you're online.
+ * 2. It is paid to the hosts that answered the requests. The calculator assumes requests spread
+ *    over the hosts that can run a model by the GPU memory they proved (CPU threads for a host
+ *    without a GPU), scaled by the hours per day you're online.
+ * 3. The amount is shown per component by WEIGHT, only to show what the hardware contributes.
  *
  * "Needed" capacity comes from real demand: average concurrent inference jobs over
  * the last 24h (plus the current backlog), with a floor of TARGET_MIN_JOB_SLOTS so
@@ -169,12 +169,15 @@ export function estimateEarnings({ allocation, hoursPerDay, market, poolUsdPerDa
   const checked = market.verifiableModels;
   const earns = provenAllocation(allocation, modelsForAllocation(allocation, m => !checked || checked.includes(m)));
 
+  // Hosts are paid for the requests they answer, so one share applies to the whole pool.
+  const by: ComponentId = earns.vram > 0 ? 'vram' : 'cpu';
+  const mineNow = earns[by] * uptime;
+  const rival = market.components.find(c => c.id === by)!;
+  const share = mineNow > 0 ? mineNow / ((rival.earning ?? rival.online) + mineNow) : 0;
+
   let watts = 0;
   const components = COMPONENTS.map(def => {
-    const m = market.components.find(c => c.id === def.id)!;
     const mine = allocation[def.id] ?? 0;
-    const effective = earns[def.id] * uptime;
-    const share = effective > 0 ? effective / ((m.earning ?? m.online) + effective) : 0;
     const usdPerDay = pools[def.id] * share;
     watts += mine * def.wattsPerUnit;
     return {

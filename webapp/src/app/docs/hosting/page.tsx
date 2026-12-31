@@ -98,7 +98,9 @@ export default function HostingDocs() {
         About once a minute the app sends a heartbeat with what you share (GPU memory, CPU threads, RAM, disk) and the models
         Ollama has. The network routes a request to a host that has its model, has room for it in the memory it shares, and
         has passed the model checks (the network sends known prompts to new hosts and spot-checks them later, so a host
-        can&apos;t pretend to run a model it doesn&apos;t). The app picks up the job, runs it on Ollama with at most the
+        can&apos;t pretend to run a model it doesn&apos;t). Each user has a share of
+        the network&apos;s answering time, set by how many hosts are online and how many people are using them, so nobody can fill
+        your queue. The app picks up the job, runs it on Ollama with at most the
         CPU threads you allowed, and returns the reply.
       </P>
 
@@ -145,7 +147,7 @@ export default function HostingDocs() {
         <li><b>Its share of the pool.</b> A plan-month&apos;s slice is the epoch&apos;s provider pool × (what that month paid ÷ all months booked to the epoch in that coin), so if prices or coin values move, everyone in the epoch is affected equally.</li>
         <li><b>Who served it.</b> The network takes every job it served for that subscriber, on that model, from the time they paid (or the start of the epoch) until 7 days after the epoch ends. The 7 days let a month&apos;s last usage count.</li>
         <li><b>Split by work.</b> Each host gets the slice × its work ÷ the total work on those jobs.</li>
-        <li><b>Nobody used it?</b> If the subscriber made no requests, the slice goes to the hosts that kept that model online during the window, by hours online, because they kept it available.</li>
+        <li><b>Nobody used it?</b> If the subscriber made no requests, the slice is split by the work each host did for everyone with a plan for that model in the same window. Requests from a host&apos;s own operator don&apos;t count here. If no plan holder used the model at all, it goes to the hosts that kept it online, by hours.</li>
         <li><b>Nobody served or hosted it?</b> The slice is not assigned and rolls into the next epoch&apos;s pool for that coin. A node with no payout wallet set also doesn&apos;t receive its part; that rolls forward too.</li>
       </ol>
       <div className="bg-ghost-card border border-ghost-border rounded-xl p-5 space-y-2 text-sm text-ghost-text/90">
@@ -177,10 +179,8 @@ export default function HostingDocs() {
       <H2 id="credits">7. Requests paid with credits</H2>
       <P>
         Requests paid with credits (pay-as-you-go or the monthly credit plans) pay hosts {share} of each request&apos;s list
-        price. Half of that goes to the host that served the request when it finishes. The other half is pooled every hour
-        and split across the hosts that kept hardware online, weighted toward the parts the network is short of. To share in
-        that pool a host must have served at least one job in the last 24 hours, weighted by its success rate. This pay is
-        credited to your node&apos;s balance on the network.
+        price. All of it goes to the host that served the request, when it finishes, so pay follows usage: a host that
+        answers twice the work earns twice as much. This pay is credited to your node&apos;s balance on the network.
       </P>
 
       <H2 id="pricing">8. How prices are set</H2>
@@ -246,10 +246,10 @@ export default function HostingDocs() {
         <li><b>You are paid for the subscribers you served.</b> A plan is not pooled with plans other hosts served. Serve more of someone&apos;s requests and you get more of their plan.</li>
         <li><b>Work is weighted by energy,</b> so a host serving long replies is paid for the harder work, and one serving long prompts isn&apos;t overpaid.</li>
         <li><b>Token counts come from the network,</b> not from hosts, and a reply can&apos;t be charged for more tokens than a computer could write in the time it took.</li>
-        <li><b>Claiming more hardware doesn&apos;t pay more.</b> The hourly share is based on the biggest model your computer has passed the checks for, not on the numbers it reports.</li>
+        <li><b>Claiming more hardware doesn&apos;t pay more.</b> Pay comes from requests served, not from the hardware numbers a computer reports.</li>
         <li><b>No big-model pay without a check.</b> A model the network can&apos;t verify can only serve if it is no bigger than the 7B class, so a host can&apos;t claim a large model while running a small one.</li>
         <li><b>Serving yourself doesn&apos;t pay.</b> A host that buys a plan and sends itself requests gets back at most {share} of what it paid, and less if anyone else served those requests.</li>
-        <li><b>Uptime can&apos;t be faked.</b> Each heartbeat counts at most 150 seconds since the previous one. Availability pay only goes to models that nobody used, and only to hosts that passed the model checks.</li>
+        <li><b>Uptime can&apos;t be faked.</b> Each heartbeat counts at most 150 seconds since the previous one. Pay for hours online only applies to plans for a model that no plan holder used, and only to hosts that passed the model checks.</li>
         <li><b>Payouts can&apos;t exceed the pool.</b> The contract refuses a payout tree larger than the epoch&apos;s provider pool and pays each host&apos;s claim once, to the host&apos;s own address.</li>
       </ul>
 

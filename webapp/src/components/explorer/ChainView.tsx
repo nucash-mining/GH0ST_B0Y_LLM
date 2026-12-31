@@ -123,7 +123,7 @@ export function ChainView({ chain }: { chain: ChainId }) {
               <CapacityBar total={comp.total} online={comp.online} inUse={comp.inUse} needed={comp.needed} unit={compDef.unit} color={meta.color} />
               <div className="mt-4 pt-3 border-t border-ghost-border font-mono text-[11px] text-ghost-muted space-y-1">
                 <div>registered {fmtQty(comp.total, compDef.unit)}</div>
-                <div>pays ×{comp.scarcity.toFixed(2)} · {fmtUsd(comp.poolUsdPerDay)}/day to providers</div>
+                <div>hosts are paid for the requests they serve</div>
                 <Link href="/contribute" className="inline-block mt-1" style={{ color: meta.color }}>Share {compDef.label} →</Link>
               </div>
             </>

@@ -6,6 +6,7 @@ import { resolveModelName } from '@/lib/model-availability';
 import { priceUsage } from '@/lib/billing';
 import { spendableCredits } from '@/lib/charge';
 import { readJson } from '@/lib/guard';
+import { overLimit } from '@/lib/network-limits';
 import { hostKey, inputTokensOf, MAX_SEALED_B64, ORACLE_HOST, pickHost, runOnOracle, sealFor, sweepJobs } from '@/lib/sealed-jobs';
 import { cleanTurns, isPubKey, MAX_MEMORY_CHARS } from '@/lib/wattx-seal';
 
@@ -63,6 +64,9 @@ export async function POST(req: NextRequest) {
 
   const needed = priceUsage(job.model, inputTokensOf(job.sealed), RESERVED_OUTPUT_TOKENS).credits;
   if ((await spendableCredits(userId, job.model)) < needed) return Response.json({ error: 'Insufficient credits', needed }, { status: 402 });
+
+  const over = await overLimit(userId, who.operator, job.model, job.hostId);
+  if (over) return over;
 
   const account = await prisma.user.findUnique({ where: { id: userId }, select: { privateMode: true } });
   await prisma.inferenceJob.create({

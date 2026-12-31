@@ -8,6 +8,8 @@ import { grantPlanPeriod } from '@/lib/subscriptions';
 export const runtime = 'nodejs';
 
 export async function POST(req: NextRequest) {
+  // An empty secret would accept a signature anyone can make.
+  if (!process.env.STRIPE_SECRET_KEY || !process.env.STRIPE_WEBHOOK_SECRET) return new Response('Card payments are not open', { status: 503 });
   const sig = req.headers.get('stripe-signature');
   if (!sig) return new Response('No signature', { status: 400 });
 

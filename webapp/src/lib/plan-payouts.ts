@@ -37,6 +37,7 @@ import path from 'path';
 import { merkle } from './watt-subscriptions';
 import { MODEL_SUBS_ADDRESS, MODEL_SUBS_ABI, modelSubsEnabled, polygonClient, modelLeafFor } from './model-subscriptions';
 import { planModelName } from './plan-models';
+import { operatorOf } from './operator';
 
 const MAX_GAP_S = 150;
 const HOUR_MS = 3600_000;
@@ -109,7 +110,7 @@ export type PlanMonth = {
   model: string | null;
   booked: string;              // this month's booked amount (coin units, before the host share)
   share: string;               // its slice of the host pool
-  basis: 'usage' | 'availability' | 'unassigned';
+  basis: 'usage' | 'model-usage' | 'availability' | 'unassigned';
   window: [string, string];
   hosts: Record<string, string>;  // payout wallet → amount
   unassigned: string;
@@ -138,6 +139,37 @@ async function usageWeights(userId: string, model: string, start: Date, end: Dat
     const inp = r._sum.inputTokens ?? 0, outp = r._sum.outputTokens ?? 0, all = r._sum.tokens ?? 0;
     const units = workUnits(model, inp, outp) + Math.max(0, all - inp - outp);   // rows from before the split was recorded
     if (units > 0) out.set(r.nodeId, { w: units, units, jobs: r._count, hours: 0 });
+  }
+  return out;
+}
+
+/**
+ * Work each node did on `model` for every plan holder, for plan-months whose own subscriber sent
+ * nothing. Only plan holders count, and never on their own computers, so a host can't raise its
+ * part with free accounts or by serving itself.
+ */
+async function modelUsageWeights(model: string, start: Date, end: Date): Promise<Weights> {
+  const holders = (await prisma.modelPlan.findMany({ where: { model }, select: { userId: true } })).map(p => p.userId);
+  if (!holders.length) return new Map();
+  const g = await prisma.nodeEarning.groupBy({
+    by: ['nodeId', 'userId'],
+    where: { kind: 'work', userId: { in: holders }, model, createdAt: { gte: start, lt: end } },
+    _sum: { inputTokens: true, outputTokens: true }, _count: true,
+  });
+  const [nodes, users] = await Promise.all([
+    prisma.node.findMany({ where: { id: { in: g.map(r => r.nodeId) } }, select: { id: true, operatorEmail: true, walletAddress: true } }),
+    prisma.user.findMany({ where: { id: { in: g.map(r => r.userId) } }, select: { id: true, email: true, walletAddress: true } }),
+  ]);
+  const nodeOf = new Map(nodes.map(n => [n.id, n])), userOf = new Map(users.map(u => [u.id, u]));
+  const out: Weights = new Map();
+  for (const r of g) {
+    const n = nodeOf.get(r.nodeId), u = userOf.get(r.userId);
+    if (!n || !u || n.operatorEmail === operatorOf(u)
+      || (u.walletAddress && n.walletAddress?.toLowerCase() === u.walletAddress.toLowerCase())) continue;
+    const units = workUnits(model, r._sum.inputTokens ?? 0, r._sum.outputTokens ?? 0);
+    if (!(units > 0)) continue;
+    const x = out.get(r.nodeId) ?? { w: 0, units: 0, jobs: 0, hours: 0 };
+    out.set(r.nodeId, { w: x.w + units, units: x.units + units, jobs: x.jobs + r._count, hours: 0 });
   }
   return out;
 }
@@ -219,8 +251,12 @@ export async function splitCoinEpoch(epoch: number, coinIn: string, opts: { asOf
       if (owner.userId) weights = await usageWeights(owner.userId, owner.model, start, end);
       if (weights.size) basis = 'usage';
       else {
-        weights = await availabilityWeights(owner.model, start, end);
-        if (weights.size) basis = 'availability';
+        weights = await modelUsageWeights(owner.model, start, end);
+        basis = 'model-usage';
+        if (!weights.size) {
+          weights = await availabilityWeights(owner.model, start, end);
+          basis = 'availability';
+        }
       }
     }
     const totalW = [...weights.values()].reduce((s, x) => s + x.w, 0);
@@ -268,7 +304,7 @@ export type CoinEpochTree = {
 };
 
 export const PAYOUT_RULE = 'plan-month share = pool × booked ÷ all booked; split by energy-weighted tokens served to that subscriber on that model '
-  + `from max(epoch start, payment) to epoch end + ${USAGE_GRACE_DAYS} days; no usage → by hours the model was online; rest unassigned`;
+  + `from max(epoch start, payment) to epoch end + ${USAGE_GRACE_DAYS} days; no usage → by tokens each host served all plan holders of that model, own computers left out; none of those → by hours the model was online; rest unassigned`;
 
 export function treeFile(epoch: number, coin: string) {
   return path.join(ROOTS_DIR, `epoch-${epoch}-${coin.toLowerCase()}.json`);

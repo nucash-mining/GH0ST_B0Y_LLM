@@ -27,7 +27,9 @@ type Invoice = {
 type Config = {
   live: boolean; address: `0x${string}` | null; chainId: number; coins: Coin[];
   ghost: { enabled: boolean; price8?: string; minConf?: number };
-  models: { id: number; name: string }[]; usdPerMonth: number; creditsPerMonth: number;
+  models: { id: number; name: string; open?: boolean }[]; places?: { total: number; left: number };
+  limit?: { usedSeconds: number; limitSeconds: number; resetAt: string | null; windowHours: number } | null;
+  usdPerMonth: number; creditsPerMonth: number;
   plans: { model: string; creditsRemaining: number; periodEnd: string; activeUntil: string; active: boolean }[];
 };
 
@@ -127,6 +129,9 @@ export function ModelPlans() {
     }
     setMsg(null);
     try {
+      const now: Config = await apiFetch('/api/subscriptions/model').then(r => r.json());
+      const held = now.plans.some(p => p.active && p.model === now.models.find(m => m.id === modelId)?.name);
+      if (!held && now.models.find(m => m.id === modelId)?.open === false) { setCfg(now); return; }
       await switchChainAsync({ chainId: cfg.chainId });
       let hash: `0x${string}`;
       if (coin.native) {
@@ -181,6 +186,9 @@ export function ModelPlans() {
   }
 
   if (!cfg) return null;
+  const chosen = cfg.models.find(m => m.id === modelId);
+  const renewing = cfg.plans.some(p => p.active && p.model === chosen?.name);
+  const closed = !renewing && chosen?.open === false;
   const modelName = cfg.models.find(m => m.id === modelId)?.name ?? '';
 
   return (
@@ -188,10 +196,15 @@ export function ModelPlans() {
       <h2 className="font-mono text-sm tracking-widest uppercase text-ghost-text mb-1">Model plans</h2>
       <p className="font-mono text-[11px] text-ghost-muted mb-4">
         ${cfg.usdPerMonth} a month per model, paid on Polygon in {cfg.coins.map(c => c.symbol).join(', ')}
-        {cfg.ghost.enabled ? ', or in GHOST on its own chain' : ''}. Each month gives{' '}
-        {cfg.creditsPerMonth.toLocaleString()} credits for that model; use beyond that comes from your credit balance.
+        {cfg.ghost.enabled ? ', or in GHOST on its own chain' : ''}. Each month gives up
+        to {cfg.creditsPerMonth.toLocaleString()} credits for that model; use beyond that comes from your credit balance.
         Prices are set on-chain (Chainlink, and a capped feed for GHOST), and at least 70% of every payment goes to the
         people whose hardware runs the model.
+      </p>
+      <p className="font-mono text-[11px] text-ghost-muted mb-4">
+        How much you can use in any {cfg.limit?.windowHours ?? 5} hours depends on the computers online and how many people
+        are using them. The limit rises when hosts join and falls when the network is busy, so you may not reach the full
+        monthly credits. Chats on your own computer are never limited.
       </p>
       <GlowCard glow="cyan">
         {!cfg.live ? (
@@ -228,11 +241,30 @@ export function ModelPlans() {
                   : <>{Number(formatUnits(quote, payGhost ? 8 : coin!.decimals)).toLocaleString(undefined, { maximumFractionDigits: payGhost || coin!.decimals > 6 ? 6 : 2 })} {payGhost ? 'GHOST' : coin!.symbol}
                     <span className="text-ghost-muted"> = ${cfg.usdPerMonth * months} for {months} month{months > 1 ? 's' : ''} of {modelName}</span></>}
               </p>
-              <Button onClick={subscribe} loading={!!busy} disabled={quote === null}>
-                {busy || 'Subscribe'}
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button onClick={subscribe} loading={!!busy} disabled={quote === null || closed}>
+                  {busy || (renewing ? 'Add months' : 'Subscribe')}
+                </Button>
+                <Button variant="ghost" disabled>Pay with card (coming soon)</Button>
+              </div>
             </div>
           </div>
+        )}
+        {cfg.live && closed && (
+          <p className="mt-3 font-mono text-xs text-ghost-red">
+            {cfg.places && cfg.places.left > 0
+              ? `No computer running ${modelName} is online right now, so new plans for it are paused.`
+              : 'No plan places are free right now. More open as computers join the network.'}
+          </p>
+        )}
+        {cfg.live && !closed && !renewing && cfg.places && (
+          <p className="mt-3 font-mono text-[11px] text-ghost-muted">{cfg.places.left} of {cfg.places.total} plan places left with the computers online now.</p>
+        )}
+        {cfg.limit && (
+          <p className="mt-3 font-mono text-[11px] text-ghost-muted">
+            Your last {cfg.limit.windowHours} hours: {Math.ceil(cfg.limit.usedSeconds / 60)} of {Math.floor(cfg.limit.limitSeconds / 60)} minutes of answering time used.
+            {cfg.limit.resetAt && ` You can send again at ${new Date(cfg.limit.resetAt).toLocaleTimeString()}.`}
+          </p>
         )}
         {msg && <p className={`mt-3 font-mono text-xs ${msg.ok ? 'text-ghost-green' : 'text-ghost-red'}`}>{msg.text}</p>}
         {invoice && (

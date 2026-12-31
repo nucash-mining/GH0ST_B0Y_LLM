@@ -57,8 +57,8 @@ export default function RunANodePage() {
         </h1>
         <p className="text-ghost-muted leading-relaxed max-w-2xl">
           Mining on GH0ST_B0Y means serving the LLM. Your machine runs models with Ollama, the node agent
-          picks up chat requests from the network, and you earn for every request you answer and for every
-          hour you keep hardware online. Each request and each hourly payout is also recorded on the matching
+          picks up chat requests from the network, and you earn for every request you answer.
+          Each request is also recorded on the matching
           hardware chain (GPU, CPU, memory, storage, network, input, output).
         </p>
         <p className="text-ghost-muted leading-relaxed max-w-2xl mt-3">
@@ -183,13 +183,11 @@ bash ~/.ghostboy/start.sh`}</Code>
         <h2 className="font-mono text-lg font-bold text-ghost-cyan mb-2">How mining pays</h2>
         <div className="text-sm text-ghost-muted leading-relaxed space-y-3">
           <p>
-            80% of what users pay goes to hosts. Half of that is paid straight to the node that served each request.
-            The other half goes into an hourly pool, split between every node that kept hardware online that hour,
-            by how much it shared and how scarce that hardware is on the network.
+            80% of what users pay goes to hosts. For requests paid with credits, all of it goes to the node that
+            served the request, as soon as it is answered.
           </p>
           <p>
-            To share the hourly pool, a node must have served at least one request in the last 24 hours. Failed
-            requests lower your share. The hardware chains only grow while the network has a node that can actually
+            Being online without serving requests earns nothing by itself. The hardware chains only grow while the network has a node that can actually
             run a model.
           </p>
           <p>

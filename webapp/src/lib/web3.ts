@@ -5,6 +5,10 @@ export const PAYMENT_RECEIVER = process.env.PAYMENT_RECEIVER_ADDRESS as `0x${str
 export const CHAIN_ID = Number(process.env.NEXT_PUBLIC_CHAIN_ID ?? 11155111);
 export const CHAIN = CHAIN_ID === 1 ? mainnet : sepolia;
 
+/** ETH payments need real ETH and somewhere to send it. A test network never pays for anything. */
+export const ethPaymentsLive = () => CHAIN_ID === 1 && /^0x[0-9a-fA-F]{40}$/.test(PAYMENT_RECEIVER ?? '');
+export const ethPaymentsOff = () => Response.json({ error: 'ETH payments are not open. Model plans can be paid on Polygon.' }, { status: 503 });
+
 export const publicClient = createPublicClient({
   chain: CHAIN,
   transport: http(),

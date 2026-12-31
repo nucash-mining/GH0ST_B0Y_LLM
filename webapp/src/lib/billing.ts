@@ -22,6 +22,9 @@ import { modelEnergy } from './energy-pricing';
 export const CREDITS_PER_USD = Number(process.env.NEXT_PUBLIC_CREDITS_PER_USD ?? process.env.TOKENS_PER_USD ?? 100_000);
 export const PROVIDER_SHARE = Number(process.env.NEXT_PUBLIC_PROVIDER_SHARE ?? process.env.PROVIDER_REVENUE_SHARE ?? 0.8);
 
+/** Part of the host share paid to the node that served the request. All of it unless the server holds some back. */
+export const WORK_SHARE = Math.min(1, Math.max(0, Number(process.env.PAYOUT_WORK_SHARE ?? 1)));
+
 export type ModelTier = {
   id: 'small' | 'medium' | 'large' | 'xl';
   label: string;

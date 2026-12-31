@@ -1,6 +1,5 @@
 import { prisma } from './prisma';
-import { priceUsage, CREDITS_PER_USD, type Charge } from './billing';
-import { WORK_SHARE } from './payout';
+import { priceUsage, CREDITS_PER_USD, WORK_SHARE, type Charge } from './billing';
 import { recordJob } from './genesis-ledger';
 import { nodeAllocation } from './market';
 import type { JobUsage } from './live-hardware';
@@ -11,8 +10,8 @@ import { refreshModelPlan, modelPlanCredits } from './model-subscriptions';
  * Charge a user for one completed request and pay the node that served it.
  * A paid plan for this model is used first, then the subscription allowance, then the credit balance.
  * The provider share (PROVIDER_SHARE × list price, however the user paid) is split:
- * WORK_SHARE goes to the serving node now; the rest is pooled and paid hourly to every node
- * keeping hardware online, by contribution and scarcity (see payout.ts).
+ * WORK_SHARE (all of it by default) goes to the serving node now; anything held back is pooled
+ * and paid hourly for hardware kept online (see payout.ts).
  */
 export async function chargeUsage(opts: {
   userId: string;

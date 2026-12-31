@@ -1,5 +1,5 @@
 import { prisma } from './prisma';
-import { CREDITS_PER_USD, PROVIDER_SHARE } from './billing';
+import { CREDITS_PER_USD, PROVIDER_SHARE, WORK_SHARE } from './billing';
 import { referenceModels, AUDIT_ENFORCE } from './model-audit';
 import { servableModels } from './network-power';
 import { LADDER } from './model-ladder';
@@ -119,7 +119,8 @@ export async function getMarketSnapshot(): Promise<MarketSnapshot> {
   const poolUsdPerDay = Math.max(revenueUsd24h * providerShare, earnings._sum.usdValue ?? 0);
 
   const scarcity = Object.fromEntries(
-    COMPONENTS.map(c => [c.id, scarcityFor(needed[c.id], earning[c.id])]),
+    // Pay follows usage: a part the network is short of only pays more when hosts are paid for availability.
+    COMPONENTS.map(c => [c.id, WORK_SHARE < 1 ? scarcityFor(needed[c.id], earning[c.id]) : 1]),
   ) as Record<ComponentId, number>;
   const pools = splitPool(poolUsdPerDay, scarcity);
 

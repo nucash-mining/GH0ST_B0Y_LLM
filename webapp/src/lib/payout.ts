@@ -1,11 +1,12 @@
 /**
- * Host payouts — fair to the hardware each node contributes, priced by supply and demand.
+ * Host payouts — by the usage each node served.
  *
- * Every job's provider share (PROVIDER_SHARE × what the user paid) is split in two:
+ * Every job's provider share (PROVIDER_SHARE × its list price) goes to the node that served it. A
+ * network can choose to hold part of it back for availability by lowering PAYOUT_WORK_SHARE:
  *
- *  1. WORK pay (PAYOUT_WORK_SHARE, default 50%) goes to the node that served the job,
+ *  1. WORK pay (PAYOUT_WORK_SHARE, default 100%) goes to the node that served the job,
  *     the moment it's charged (charge.ts).
- *  2. AVAILABILITY pay (the rest) is pooled per epoch (PAYOUT_EPOCH_MINUTES, default 60)
+ *  2. AVAILABILITY pay (the rest, none by default) is pooled per epoch (PAYOUT_EPOCH_MINUTES, default 60)
  *     and split across every node that kept hardware online, like mining rewards:
  *       • the pool is divided across components by weight × scarcity, where
  *         scarcity = needed ÷ online (clamped 0.5…3) — what the network is short of pays more;
@@ -24,7 +25,7 @@
  */
 
 import { prisma } from './prisma';
-import { CREDITS_PER_USD, PROVIDER_SHARE } from './billing';
+import { CREDITS_PER_USD, PROVIDER_SHARE, WORK_SHARE } from './billing';
 import { COMPONENTS, scarcityFor, splitPool, type Allocation, type ComponentId } from './hardware-pricing';
 import { getMarketSnapshot } from './market';
 import { recordEpoch } from './genesis-ledger';
@@ -32,7 +33,6 @@ import { getPowerOfNodes } from './network-power';
 import { AUDIT_ENFORCE } from './model-audit';
 
 export const EPOCH_MS = Math.max(1, Number(process.env.PAYOUT_EPOCH_MINUTES ?? 60)) * 60_000;
-export const WORK_SHARE = Math.min(1, Math.max(0, Number(process.env.PAYOUT_WORK_SHARE ?? 0.5)));
 const MAX_GAP_S = 150;                 // heartbeat every 60s; a longer gap means the node was away
 const SETTLE_LOOKBACK_MS = 48 * 3600_000;
 const DAY_MS = 24 * 3600_000;

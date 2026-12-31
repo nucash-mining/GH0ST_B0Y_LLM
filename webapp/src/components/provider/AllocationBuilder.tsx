@@ -92,7 +92,7 @@ export function AllocationBuilder({
             ))}
           </div>
           <p className="font-mono text-[11px] text-ghost-muted mt-3">
-            The hourly share is paid for hardware your computer proves by passing model checks. Entering bigger numbers here doesn&apos;t raise it.
+            You are paid for the requests your computer answers. It gets requests for the models it has passed the checks for, so entering bigger numbers here doesn&apos;t raise your pay.
           </p>
         </div>
 
@@ -188,7 +188,7 @@ export function AllocationBuilder({
                   const def = COMPONENTS.find(d => d.id === c.id)!;
                   return (
                     <div key={c.id} className="flex justify-between font-mono text-[11px]">
-                      <span className="text-ghost-muted">{def.label} <span className="text-ghost-muted/70">({c.sharePct.toFixed(1)}% of online)</span></span>
+                      <span className="text-ghost-muted">{def.label}</span>
                       <span className="text-ghost-text">{fmtUsd(c.usdPerDay * 30)}/mo</span>
                     </div>
                   );
@@ -233,8 +233,8 @@ export function AllocationBuilder({
               </div>
 
               <p className="font-mono text-[10px] text-ghost-muted/80 leading-relaxed">
-                Estimate only. You&apos;re paid per job served (your share of each request&apos;s price), so real earnings follow
-                actual demand, your uptime and how fast your node is. Scarce components get a larger slice of the pool.
+                Estimate only. You&apos;re paid for the requests you serve and nothing for idle time, so real earnings follow actual
+                demand, your uptime and how fast your node is. This assumes requests spread evenly over the GPU memory online.
               </p>
             </>
           )}

@@ -8,6 +8,7 @@ export async function POST(req: NextRequest) {
   if (!session?.user?.id) {
     return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 });
   }
+  if (!process.env.STRIPE_SECRET_KEY) return Response.json({ error: 'Card payments are coming soon' }, { status: 503 });
   // Plans belong to a wallet (chat only runs for wallet sessions), so card payments do too.
   if (!session.user.walletAddress) {
     return Response.json({ error: 'Sign in with your wallet to buy a plan: it is locked to that wallet' }, { status: 403 });

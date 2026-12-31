@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { getSession } from '@/lib/session';
 import { prisma } from '@/lib/prisma';
-import { verifyEthPayment, ethToUsd, paymentBelongsTo } from '@/lib/web3';
+import { verifyEthPayment, ethToUsd, ethPaymentsLive, ethPaymentsOff, paymentBelongsTo } from '@/lib/web3';
 import { PLAN_BY_ID, planIsHostSafe, type Plan } from '@/lib/billing';
 import { grantPlanPeriod } from '@/lib/subscriptions';
 
@@ -37,6 +37,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const session = await getSession(req);
   if (!session?.user?.id) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!ethPaymentsLive()) return ethPaymentsOff();
 
   const { planId, txHash } = await req.json().catch(() => ({}));
   const plan: Plan | undefined = PLAN_BY_ID[planId as Plan['id']];

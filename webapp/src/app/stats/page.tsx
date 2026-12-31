@@ -67,7 +67,7 @@ export default function StatsPage() {
           <div>
             <h2 className="font-mono text-sm tracking-widest uppercase text-ghost-text">Most needed</h2>
             <p className="text-ghost-muted font-mono text-xs mt-1">
-              Ranked by coverage (online capacity ÷ what demand needs). Scarce components earn a bigger share of the pool.
+              Ranked by coverage (online capacity ÷ what demand needs).
             </p>
           </div>
           <div className="font-mono text-xs text-ghost-muted">
@@ -88,7 +88,7 @@ export default function StatsPage() {
                 </div>
                 <div className="font-mono text-sm font-bold mt-2" style={{ color: chain.color }}>{def.label}</div>
                 <div className="font-mono text-[11px] text-ghost-muted mt-1">
-                  pays ×{c.scarcity.toFixed(2)} · {fmtUsd(c.poolUsdPerDay)}/day pool
+                  {fmtQty(c.online, def.unit)} online, {fmtQty(c.needed, def.unit)} needed
                 </div>
               </li>
             );

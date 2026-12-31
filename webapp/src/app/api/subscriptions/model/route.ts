@@ -7,6 +7,8 @@ import {
 } from '@/lib/model-subscriptions';
 import { planModels, planModelName } from '@/lib/plan-models';
 import { MODEL_SUBS_CHAIN_ID, MODEL_SUBS_COINS } from '@/lib/model-subs-config';
+import { planPlaces, userLimit } from '@/lib/network-limits';
+import { operatorOf } from '@/lib/operator';
 import { ghostPayEnabled, ghostPrice, GHOST_MIN_CONF } from '@/lib/ghost-pay';
 
 export const runtime = 'nodejs';
@@ -41,17 +43,22 @@ async function ghostConfig() {
 /** GET — purchase settings (public) and, when signed in, the user's per-model plans. */
 export async function GET(req: NextRequest) {
   const [coins, ghost, pm] = await Promise.all([activeCoins(), ghostConfig(), planModels()]);
+  const places = await planPlaces(pm.active.map(id => pm.byId[id]));
   const config = {
     live: modelSubsEnabled(), address: MODEL_SUBS_ADDRESS || null, chainId: MODEL_SUBS_CHAIN_ID,
-    coins, ghost, models: pm.active.map(id => ({ id, name: pm.byId[id] })),
+    coins, ghost, models: pm.active.map(id => ({ id, name: pm.byId[id], open: places.open[pm.byId[id]] })),
+    places: { total: places.total, left: places.left }, card: false,
     usdPerMonth: 5, creditsPerMonth: MODEL_PLAN_CREDITS,
   };
   const session = await getSession(req);
   if (!session?.user?.id) return Response.json({ ...config, plans: [] });
   const rows = await prisma.modelPlan.findMany({ where: { userId: session.user.id } });
   const plans = await Promise.all(rows.map(r => refreshModelPlan(session.user.id, r.model)));
+  const limit = pm.active.length
+    ? await userLimit(session.user.id, operatorOf(session.user) ?? '', plans.find(p => p && p.activeUntil.getTime() > Date.now())?.model ?? pm.byId[pm.active[0]])
+    : null;
   return Response.json({
-    ...config,
+    ...config, limit,
     plans: plans.filter(Boolean).map(p => ({
       model: p!.model, creditsRemaining: p!.creditsRemaining, periodEnd: p!.periodEnd, activeUntil: p!.activeUntil,
       active: p!.activeUntil.getTime() > Date.now(),

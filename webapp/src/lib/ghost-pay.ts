@@ -14,6 +14,7 @@ import { parseAbi } from 'viem';
 import { prisma } from './prisma';
 import { polygonClient, grantPlanPeriods } from './model-subscriptions';
 import { planModels } from './plan-models';
+import { planPlaces } from './network-limits';
 
 const RPC_URL = process.env.GHOST_RPC_URL || '';            // http://user:pass@127.0.0.1:51735
 const WALLET = process.env.GHOST_WALLET || 'ghostboy-plans';
@@ -86,6 +87,11 @@ export async function createGhostInvoice(userId: string, modelId: number, months
   if (![1, 3, 6, 12].includes(months)) throw new InvoiceError('months must be 1, 3, 6 or 12', 400);
   const open = await prisma.ghostInvoice.count({ where: { userId, status: { in: OPEN }, expiresAt: { gt: new Date() } } });
   if (open >= MAX_OPEN_INVOICES) throw new InvoiceError('You already have open GHOST invoices; pay or let one expire first', 429);
+  // Renewing keeps the place the user already has.
+  const renewing = await prisma.modelPlan.count({ where: { userId, model, activeUntil: { gt: new Date() } } });
+  if (!renewing && !(await planPlaces([...new Set(pm.active.map(id => pm.byId[id]))])).open[model]) {
+    throw new InvoiceError('No plan places are free right now. More open as computers join the network.', 409);
+  }
   const price8 = await ghostPrice();
   if (!price8) throw new InvoiceError('The GHOST price feed is stale, so GHOST payments are paused', 503);
   const address = await rpc<string>('getnewaddress', [`plan:${userId}:${Date.now()}`]);
